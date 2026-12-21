@@ -7,11 +7,13 @@ import {
   useLang
 } from "../LanguageContext";
 
-import apiClient from "../apiClient";
 import {
-  cacheReportRange,
   getCachedReportRange
 } from "../offlineReports";
+import {
+  buildLocalSalesAnalysis,
+  syncSalesLedger
+} from "../offlineSalesLedger";
 
 import AIWeeklyBriefPanel from "./AIWeeklyBriefPanel";
 import ContextHelp from "./ContextHelp";
@@ -86,9 +88,14 @@ function SalesAnalysisPanel({
   ] = useState("");
 
   const [
-    cacheInfo,
-    setCacheInfo
-  ] = useState(null);
+    reportInfo,
+    setReportInfo
+  ] = useState({
+    pendingTicketCount: 0,
+    lastSyncedAt: null,
+    offline: false,
+    legacyCache: false
+  });
 
   const [
     analysisView,
@@ -113,130 +120,130 @@ function SalesAnalysisPanel({
     setErrorMessage("");
 
     try {
-      const response =
-        await apiClient.get(
-          "/sales-analysis",
-          {
-            params: {
-              store_id: storeId,
-              start_date: startDate,
-              end_date: endDate
-            }
-          }
+      if (navigator.onLine) {
+        try {
+          await syncSalesLedger(storeId);
+        } catch (syncError) {
+          console.warn(
+            "SALES LEDGER REFRESH ERROR:",
+            syncError
+          );
+        }
+      }
+
+      const localAnalysis =
+        await buildLocalSalesAnalysis({
+          storeId,
+          startDate,
+          endDate
+        });
+
+      const localLedgerReady = Boolean(
+        localAnalysis.last_synced_at ||
+        localAnalysis.local_event_count > 0 ||
+        localAnalysis.pending_ticket_count > 0
+      );
+
+      if (localLedgerReady) {
+        setSummary(
+          localAnalysis.summary || {}
         );
+        setTopRevenue(
+          localAnalysis.top_revenue_products || []
+        );
+        setTopProfit(
+          localAnalysis.top_profit_products || []
+        );
+        setTopVolume(
+          localAnalysis.top_volume_products || []
+        );
+        setReportInfo({
+          pendingTicketCount:
+            localAnalysis.pending_ticket_count || 0,
+          lastSyncedAt:
+            localAnalysis.last_synced_at,
+          offline: !navigator.onLine,
+          legacyCache: false
+        });
+        return;
+      }
 
-      setSummary(
-        response.data.summary || {}
-      );
-
-      setTopRevenue(
-        response.data
-          .top_revenue_products || []
-      );
-
-      setTopProfit(
-        response.data
-          .top_profit_products || []
-      );
-
-      setTopVolume(
-        response.data
-          .top_volume_products || []
-      );
-
-      setCacheInfo(null);
+      let cached = null;
 
       try {
-        await cacheReportRange({
+        cached = await getCachedReportRange({
           storeId,
           kind: "sales-analysis",
           startDate,
-          endDate,
-          data: response.data
+          endDate
         });
       } catch (cacheError) {
         console.error(
-          "SALES ANALYSIS CACHE ERROR:",
+          "LEGACY SALES ANALYSIS CACHE READ ERROR:",
           cacheError
         );
       }
+
+      if (!cached) {
+        throw new Error(
+          t("offline_ledger_not_ready")
+        );
+      }
+
+      const cachedData = cached.data || {};
+      setSummary(cachedData.summary || {});
+      setTopRevenue(
+        cachedData.top_revenue_products || []
+      );
+      setTopProfit(
+        cachedData.top_profit_products || []
+      );
+      setTopVolume(
+        cachedData.top_volume_products || []
+      );
+      setReportInfo({
+        pendingTicketCount: 0,
+        lastSyncedAt: cached.cached_at,
+        offline: !navigator.onLine,
+        legacyCache: true
+      });
     } catch (error) {
       console.error(
         "COULD NOT LOAD SALES ANALYSIS:",
         error
       );
 
-      const canUseCache =
-        !error.response ||
-        error.response.status >= 500;
-
-      let cached = null;
-
-      if (canUseCache) {
-        try {
-          cached =
-            await getCachedReportRange({
-              storeId,
-              kind: "sales-analysis",
-              startDate,
-              endDate
-            });
-        } catch (cacheError) {
-          console.error(
-            "SALES ANALYSIS CACHE READ ERROR:",
-            cacheError
-          );
-        }
-      }
-
-      if (cached) {
-        const cachedData =
-          cached.data || {};
-
-        setSummary(
-          cachedData.summary || {}
-        );
-        setTopRevenue(
-          cachedData.top_revenue_products || []
-        );
-        setTopProfit(
-          cachedData.top_profit_products || []
-        );
-        setTopVolume(
-          cachedData.top_volume_products || []
-        );
-        setCacheInfo(cached.cached_at);
-        setErrorMessage("");
-      } else {
-        const isNetworkFailure =
-          !error.response;
-        const detail =
-          isNetworkFailure
-            ? t("offline_report_unavailable")
-            : error.response?.data?.detail ||
-              error.response?.data?.error ||
-              error.message ||
-              t("offline_report_unavailable");
-
-        setErrorMessage(
-          String(detail)
-        );
-
-        setSummary({});
-        setTopRevenue([]);
-        setTopProfit([]);
-        setTopVolume([]);
-        setCacheInfo(null);
-      }
+      setErrorMessage(
+        String(
+          error.response?.data?.detail ||
+          error.message ||
+          t("offline_ledger_not_ready")
+        )
+      );
+      setSummary({});
+      setTopRevenue([]);
+      setTopProfit([]);
+      setTopVolume([]);
+      setReportInfo({
+        pendingTicketCount: 0,
+        lastSyncedAt: null,
+        offline: !navigator.onLine,
+        legacyCache: false
+      });
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (storeId) {
-      loadAnalysis();
-    }
+    if (!storeId) return undefined;
+
+    const timeoutId = window.setTimeout(
+      loadAnalysis,
+      0
+    );
+
+    return () => window.clearTimeout(timeoutId);
   }, [storeId]);
 
   const formatMoney = value =>
@@ -460,7 +467,7 @@ function SalesAnalysisPanel({
         </div>
       )}
 
-      {cacheInfo && (
+      {reportInfo.pendingTicketCount > 0 && (
         <div
           role="status"
           style={{
@@ -472,7 +479,29 @@ function SalesAnalysisPanel({
             fontSize: 12
           }}
         >
-          {t("offline_cached_report")} {formatCacheTime(cacheInfo)}
+          {t("offline_preliminary_sales")
+            .replace(
+              "{count}",
+              reportInfo.pendingTicketCount
+            )}
+        </div>
+      )}
+
+      {reportInfo.offline && reportInfo.lastSyncedAt && (
+        <div
+          role="status"
+          style={{
+            marginBottom: 16,
+            padding: 10,
+            borderRadius: 8,
+            background: "rgba(255, 184, 77, 0.12)",
+            color: COLORS.textDim,
+            fontSize: 12
+          }}
+        >
+          {reportInfo.legacyCache
+            ? t("offline_cached_report")
+            : t("offline_local_ledger")} {formatCacheTime(reportInfo.lastSyncedAt)}
         </div>
       )}
 

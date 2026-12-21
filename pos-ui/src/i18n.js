@@ -556,6 +556,14 @@ organization_report_load_failed:
       "This device's offline login has expired. Connect to the internet and sign in again.",
     offline_login_unavailable:
       "Offline login is not available for this account on this device. Connect to the internet and sign in once first.",
+    offline_ledger_not_ready:
+      "Local sales history has not finished downloading on this device. Connect to the internet once to synchronize it.",
+    offline_local_ledger:
+      "Offline — local sales history last synchronized",
+    offline_preliminary_sales:
+      "Preliminary totals include {count} unsynchronized sale(s). They will be confirmed after synchronization.",
+    offline_pending_history:
+      "Showing {count} unsynchronized sale(s) from this device.",
 
     // PARETO
     investment: "Investment",
@@ -1736,6 +1744,14 @@ organization_report_load_failed:
       "El acceso sin conexión de este dispositivo venció. Conéctese a internet e inicie sesión nuevamente.",
     offline_login_unavailable:
       "El acceso sin conexión no está disponible para esta cuenta en este dispositivo. Conéctese a internet e inicie sesión una vez primero.",
+    offline_ledger_not_ready:
+      "El historial local de ventas todavía no se ha descargado en este dispositivo. Conéctese a internet una vez para sincronizarlo.",
+    offline_local_ledger:
+      "Sin conexión — historial local sincronizado por última vez el",
+    offline_preliminary_sales:
+      "Los totales preliminares incluyen {count} venta(s) sin sincronizar. Se confirmarán después de la sincronización.",
+    offline_pending_history:
+      "Mostrando {count} venta(s) sin sincronizar de este dispositivo.",
 
     // PARETO
     investment: "Inversión",

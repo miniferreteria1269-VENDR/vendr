@@ -2,6 +2,9 @@ import Dexie from "dexie";
 
 import apiClient from "./apiClient";
 import { offlineDb } from "./offlineDb";
+import {
+  cacheAcceptedPendingSale
+} from "./offlineSalesLedger";
 
 export const PENDING_EVENT_SYNCED_EVENT =
   "vendr:pending-event-synced";
@@ -19,6 +22,7 @@ export const savePendingEvent = async ({
   store_id,
   device_id,
   client_created_at,
+  local_snapshot,
   payload
 }) => {
   if (!client_event_id) {
@@ -40,6 +44,7 @@ export const savePendingEvent = async ({
       store_id,
       device_id,
       client_created_at,
+      local_snapshot,
       payload,
       status: "pending",
       created_at:
@@ -226,6 +231,20 @@ export const submitPendingEvent =
         throw new Error(
           `Unsupported pending event type: ${event.event_type}`
         );
+    }
+
+    if (event.event_type === "sale") {
+      try {
+        await cacheAcceptedPendingSale(
+          event,
+          responseData
+        );
+      } catch (cacheError) {
+        console.error(
+          "ACCEPTED SALE LEDGER CACHE ERROR:",
+          cacheError
+        );
+      }
     }
 
     /*

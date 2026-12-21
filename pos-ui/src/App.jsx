@@ -65,6 +65,9 @@ import {
 import {
   syncPendingEvents
 } from "./syncPendingEvents";
+import {
+  syncSalesLedger
+} from "./offlineSalesLedger";
 
 import { offlineDb } from "./offlineDb";
 
@@ -1267,6 +1270,15 @@ function App() {
       const results =
         await syncPendingEvents();
 
+      try {
+        await syncSalesLedger(storeId);
+      } catch (ledgerError) {
+        console.warn(
+          "SALES LEDGER SYNC UNAVAILABLE. WILL RETRY:",
+          ledgerError
+        );
+      }
+
       if (results.synced > 0) {
         console.log(
           `Synced ${results.synced} pending event(s).`
@@ -1876,6 +1888,19 @@ function App() {
       client_created_at: clientCreatedAt
     };
 
+    const localSaleSnapshot = {
+      client_name:
+        selectedClient?.client_name || null,
+      items: currentTicket.items.map(item => ({
+        product_id: item.product_id,
+        name: item.name,
+        cost: Number(item.cost || 0),
+        price: Number(item.price || 0),
+        combo_components:
+          item.combo_components || []
+      }))
+    };
+
     const pendingEvent = {
       client_event_id: clientEventId,
       event_type: "sale",
@@ -1884,6 +1909,8 @@ function App() {
         salePayload.device_id,
       client_created_at:
         clientCreatedAt,
+      local_snapshot:
+        localSaleSnapshot,
       payload: salePayload
     };
 
