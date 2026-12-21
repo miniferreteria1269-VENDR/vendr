@@ -189,14 +189,24 @@ try {
     !error.response ||
     error.response.status >= 500;
 
-  const cached = canUseCache
-    ? await getCachedReportRange({
-        storeId,
-        kind: "sales-history",
-        startDate,
-        endDate
-      })
-    : null;
+  let cached = null;
+
+  if (canUseCache) {
+    try {
+      cached =
+        await getCachedReportRange({
+          storeId,
+          kind: "sales-history",
+          startDate,
+          endDate
+        });
+    } catch (cacheError) {
+      console.error(
+        "SALES HISTORY CACHE READ ERROR:",
+        cacheError
+      );
+    }
+  }
 
   if (cached) {
     setSales(
@@ -286,12 +296,22 @@ try {
     !error.response ||
     error.response.status >= 500;
 
-  const cached = canUseCache
-    ? await getCachedTicketDetails({
-        storeId,
-        ticketId: sale.ticket_id
-      })
-    : null;
+  let cached = null;
+
+  if (canUseCache) {
+    try {
+      cached =
+        await getCachedTicketDetails({
+          storeId,
+          ticketId: sale.ticket_id
+        });
+    } catch (cacheError) {
+      console.error(
+        "TICKET DETAILS CACHE READ ERROR:",
+        cacheError
+      );
+    }
+  }
 
   if (cached) {
     setTicketDetails(

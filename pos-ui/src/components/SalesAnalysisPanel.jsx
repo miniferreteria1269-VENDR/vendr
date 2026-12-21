@@ -170,14 +170,24 @@ function SalesAnalysisPanel({
         !error.response ||
         error.response.status >= 500;
 
-      const cached = canUseCache
-        ? await getCachedReportRange({
-            storeId,
-            kind: "sales-analysis",
-            startDate,
-            endDate
-          })
-        : null;
+      let cached = null;
+
+      if (canUseCache) {
+        try {
+          cached =
+            await getCachedReportRange({
+              storeId,
+              kind: "sales-analysis",
+              startDate,
+              endDate
+            });
+        } catch (cacheError) {
+          console.error(
+            "SALES ANALYSIS CACHE READ ERROR:",
+            cacheError
+          );
+        }
+      }
 
       if (cached) {
         const cachedData =
