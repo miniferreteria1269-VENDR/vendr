@@ -12,6 +12,11 @@ import {
   useLang
 } from "./LanguageContext";
 
+import {
+  authenticateOffline,
+  rememberVerifiedLogin
+} from "./offlineAuth";
+
 const API =
   "https://vendr-onkr.onrender.com";
 
@@ -120,6 +125,19 @@ export default function Login({
         JSON.stringify(data)
       );
 
+      try {
+        await rememberVerifiedLogin(
+          email,
+          password,
+          data
+        );
+      } catch (cacheError) {
+        console.error(
+          "COULD NOT SAVE OFFLINE LOGIN:",
+          cacheError
+        );
+      }
+
       onLogin(data);
 
     } catch (error) {
@@ -128,9 +146,52 @@ export default function Login({
         error
       );
 
-      alert(
-        "Login error"
-      );
+      try {
+        const offlineResult =
+          await authenticateOffline(
+            email,
+            password
+          );
+
+        if (
+          offlineResult.status ===
+          "success"
+        ) {
+          const cachedUser =
+            offlineResult.userData;
+
+          localStorage.setItem(
+            "vendr_access_token",
+            cachedUser.access_token
+          );
+
+          localStorage.setItem(
+            "user",
+            JSON.stringify(cachedUser)
+          );
+
+          onLogin(cachedUser);
+          return;
+        }
+
+        const messageKey =
+          offlineResult.status === "invalid"
+            ? "offline_login_invalid"
+            : offlineResult.status === "expired"
+              ? "offline_login_expired"
+              : "offline_login_unavailable";
+
+        alert(t(messageKey));
+      } catch (offlineError) {
+        console.error(
+          "OFFLINE LOGIN ERROR:",
+          offlineError
+        );
+
+        alert(
+          t("offline_login_unavailable")
+        );
+      }
 
     } finally {
       setLoading(false);

@@ -6,6 +6,12 @@ useState
 import { useLang } from "../LanguageContext";
 import apiClient from "../apiClient";
 import ReceiptModal from "./ReceiptModal";
+import {
+cacheReportRange,
+cacheTicketDetails,
+getCachedReportRange,
+getCachedTicketDetails
+} from "../offlineReports";
 
 import {
 COLORS,
@@ -67,7 +73,7 @@ function SalesHistoryPanel({
 storeId,
 storeName
 }) {
-const { t } = useLang();
+const { t, lang } = useLang();
 
 const [sales, setSales] =
 useState([]);
@@ -114,6 +120,15 @@ setDetailsLoading
 const [loading, setLoading] =
 useState(false);
 
+const [cacheInfo, setCacheInfo] =
+useState(null);
+
+const [loadError, setLoadError] =
+useState("");
+
+const [detailsCacheInfo, setDetailsCacheInfo] =
+useState(null);
+
 const invalidDateRange =
 !startDate ||
 !endDate ||
@@ -129,6 +144,7 @@ return;
 }
 
 setLoading(true);
+setLoadError("");
 
 try {
   const response =
@@ -146,13 +162,70 @@ try {
   setSales(
     response.data.sales || []
   );
+
+  setCacheInfo(null);
+
+  try {
+    await cacheReportRange({
+      storeId,
+      kind: "sales-history",
+      startDate,
+      endDate,
+      data: response.data
+    });
+  } catch (cacheError) {
+    console.error(
+      "SALES HISTORY CACHE ERROR:",
+      cacheError
+    );
+  }
 } catch (error) {
   console.error(
     "SALES HISTORY LOAD ERROR:",
     error
   );
 
-  setSales([]);
+  const canUseCache =
+    !error.response ||
+    error.response.status >= 500;
+
+  let cached = null;
+
+  if (canUseCache) {
+    try {
+      cached =
+        await getCachedReportRange({
+          storeId,
+          kind: "sales-history",
+          startDate,
+          endDate
+        });
+    } catch (cacheError) {
+      console.error(
+        "SALES HISTORY CACHE READ ERROR:",
+        cacheError
+      );
+    }
+  }
+
+  if (cached) {
+    setSales(
+      cached.data?.sales || []
+    );
+    setCacheInfo(cached.cached_at);
+  } else {
+    setSales([]);
+    setCacheInfo(null);
+    setLoadError(
+      canUseCache
+        ? t("offline_report_unavailable")
+        : String(
+            error.response?.data?.detail ||
+            error.message ||
+            t("offline_report_unavailable")
+          )
+    );
+  }
 } finally {
   setLoading(false);
 }
@@ -198,11 +271,71 @@ try {
   setTicketMetadata(
     response.data || {}
   );
+
+  setDetailsCacheInfo(null);
+
+  try {
+    await cacheTicketDetails({
+      storeId,
+      ticketId: sale.ticket_id,
+      data: response.data
+    });
+  } catch (cacheError) {
+    console.error(
+      "TICKET DETAILS CACHE ERROR:",
+      cacheError
+    );
+  }
 } catch (error) {
   console.error(
     "TICKET DETAILS LOAD ERROR:",
     error
   );
+
+  const canUseCache =
+    !error.response ||
+    error.response.status >= 500;
+
+  let cached = null;
+
+  if (canUseCache) {
+    try {
+      cached =
+        await getCachedTicketDetails({
+          storeId,
+          ticketId: sale.ticket_id
+        });
+    } catch (cacheError) {
+      console.error(
+        "TICKET DETAILS CACHE READ ERROR:",
+        cacheError
+      );
+    }
+  }
+
+  if (cached) {
+    setTicketDetails(
+      cached.data?.items || []
+    );
+    setSelectedTicket(sale.ticket_id);
+    setSelectedSale(sale);
+    setTicketMetadata(
+      cached.data || {}
+    );
+    setDetailsCacheInfo(
+      cached.cached_at
+    );
+  } else {
+    alert(
+      canUseCache
+        ? t("offline_ticket_unavailable")
+        : String(
+            error.response?.data?.detail ||
+            error.message ||
+            t("offline_ticket_unavailable")
+          )
+    );
+  }
 } finally {
   setDetailsLoading(false);
 }
@@ -214,7 +347,17 @@ setSelectedTicket(null);
 setTicketDetails([]);
 setSelectedSale(null);
 setTicketMetadata({});
+setDetailsCacheInfo(null);
 };
+
+const formatCacheTime = value =>
+new Date(value).toLocaleString(
+lang === "es" ? "es-SV" : "en-US",
+{
+dateStyle: "short",
+timeStyle: "short"
+}
+);
 
 const getTicketNumber = sale =>
 sale?.store_ticket_number ??
@@ -476,6 +619,38 @@ marginBottom: 12
       </button>
     </div>
 
+    {cacheInfo && (
+      <div
+        role="status"
+        style={{
+          marginBottom: 12,
+          padding: "8px 10px",
+          borderRadius: 8,
+          background: "rgba(255, 184, 77, 0.12)",
+          color: COLORS.textDim,
+          fontSize: 12
+        }}
+      >
+        {t("offline_cached_report")} {formatCacheTime(cacheInfo)}
+      </div>
+    )}
+
+    {loadError && (
+      <div
+        role="alert"
+        style={{
+          marginBottom: 12,
+          padding: "8px 10px",
+          borderRadius: 8,
+          background: "rgba(255, 92, 92, 0.12)",
+          color: COLORS.danger || "#ff5c5c",
+          fontSize: 12
+        }}
+      >
+        {loadError}
+      </div>
+    )}
+
     {/* SALES LIST */}
     <div
       style={{
@@ -635,6 +810,19 @@ marginBottom: 12
             selectedSale
           )}
         </h3>
+
+        {detailsCacheInfo && (
+          <div
+            role="status"
+            style={{
+              marginBottom: 10,
+              color: COLORS.textDim,
+              fontSize: 12
+            }}
+          >
+            {t("offline_cached_ticket")} {formatCacheTime(detailsCacheInfo)}
+          </div>
+        )}
 
         <div
           style={{

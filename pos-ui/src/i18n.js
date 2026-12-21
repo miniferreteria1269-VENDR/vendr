@@ -542,6 +542,20 @@ organization_report_load_failed:
     top_profit: "Top Profit",
     top_volume: "Top Volume",
     no_data: "No data",
+    offline_cached_report:
+      "Offline — showing cached data saved",
+    offline_cached_ticket:
+      "Offline — showing ticket details saved",
+    offline_report_unavailable:
+      "This date range has not been saved on this device. Connect to the internet and load it once to make it available offline.",
+    offline_ticket_unavailable:
+      "This ticket's details have not been saved on this device. Connect to the internet and open it once to make it available offline.",
+    offline_login_invalid:
+      "The email or password is incorrect.",
+    offline_login_expired:
+      "This device's offline login has expired. Connect to the internet and sign in again.",
+    offline_login_unavailable:
+      "Offline login is not available for this account on this device. Connect to the internet and sign in once first.",
 
     // PARETO
     investment: "Investment",
@@ -1708,6 +1722,20 @@ organization_report_load_failed:
     top_profit: "Mayor ganancia",
     top_volume: "Mayor volumen",
     no_data: "Sin datos",
+    offline_cached_report:
+      "Sin conexión — mostrando datos guardados el",
+    offline_cached_ticket:
+      "Sin conexión — mostrando detalles del ticket guardados el",
+    offline_report_unavailable:
+      "Este rango de fechas no está guardado en este dispositivo. Conéctese a internet y cárguelo una vez para poder verlo sin conexión.",
+    offline_ticket_unavailable:
+      "Los detalles de este ticket no están guardados en este dispositivo. Conéctese a internet y ábralo una vez para poder verlo sin conexión.",
+    offline_login_invalid:
+      "El correo o la contraseña son incorrectos.",
+    offline_login_expired:
+      "El acceso sin conexión de este dispositivo venció. Conéctese a internet e inicie sesión nuevamente.",
+    offline_login_unavailable:
+      "El acceso sin conexión no está disponible para esta cuenta en este dispositivo. Conéctese a internet e inicie sesión una vez primero.",
 
     // PARETO
     investment: "Inversión",
