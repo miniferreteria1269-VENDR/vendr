@@ -8,6 +8,10 @@ import {
 } from "../LanguageContext";
 
 import apiClient from "../apiClient";
+import {
+  cacheReportRange,
+  getCachedReportRange
+} from "../offlineReports";
 
 import AIWeeklyBriefPanel from "./AIWeeklyBriefPanel";
 import ContextHelp from "./ContextHelp";
@@ -36,7 +40,7 @@ const getLocalDateValue = () => {
 function SalesAnalysisPanel({
   storeId
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
 
   const today =
     getLocalDateValue();
@@ -80,6 +84,11 @@ function SalesAnalysisPanel({
     errorMessage,
     setErrorMessage
   ] = useState("");
+
+  const [
+    cacheInfo,
+    setCacheInfo
+  ] = useState(null);
 
   const [
     analysisView,
@@ -134,26 +143,81 @@ function SalesAnalysisPanel({
         response.data
           .top_volume_products || []
       );
+
+      setCacheInfo(null);
+
+      try {
+        await cacheReportRange({
+          storeId,
+          kind: "sales-analysis",
+          startDate,
+          endDate,
+          data: response.data
+        });
+      } catch (cacheError) {
+        console.error(
+          "SALES ANALYSIS CACHE ERROR:",
+          cacheError
+        );
+      }
     } catch (error) {
       console.error(
         "COULD NOT LOAD SALES ANALYSIS:",
         error
       );
 
-      const detail =
-        error.response?.data?.detail ||
-        error.response?.data?.error ||
-        error.message ||
-        "Could not load sales analysis.";
+      const canUseCache =
+        !error.response ||
+        error.response.status >= 500;
 
-      setErrorMessage(
-        String(detail)
-      );
+      const cached = canUseCache
+        ? await getCachedReportRange({
+            storeId,
+            kind: "sales-analysis",
+            startDate,
+            endDate
+          })
+        : null;
 
-      setSummary({});
-      setTopRevenue([]);
-      setTopProfit([]);
-      setTopVolume([]);
+      if (cached) {
+        const cachedData =
+          cached.data || {};
+
+        setSummary(
+          cachedData.summary || {}
+        );
+        setTopRevenue(
+          cachedData.top_revenue_products || []
+        );
+        setTopProfit(
+          cachedData.top_profit_products || []
+        );
+        setTopVolume(
+          cachedData.top_volume_products || []
+        );
+        setCacheInfo(cached.cached_at);
+        setErrorMessage("");
+      } else {
+        const isNetworkFailure =
+          !error.response;
+        const detail =
+          isNetworkFailure
+            ? t("offline_report_unavailable")
+            : error.response?.data?.detail ||
+              error.response?.data?.error ||
+              error.message ||
+              t("offline_report_unavailable");
+
+        setErrorMessage(
+          String(detail)
+        );
+
+        setSummary({});
+        setTopRevenue([]);
+        setTopProfit([]);
+        setTopVolume([]);
+        setCacheInfo(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -169,6 +233,15 @@ function SalesAnalysisPanel({
     Number(
       value || 0
     ).toFixed(2);
+
+  const formatCacheTime = value =>
+    new Date(value).toLocaleString(
+      lang === "es" ? "es-SV" : "en-US",
+      {
+        dateStyle: "short",
+        timeStyle: "short"
+      }
+    );
 
   return (
     <div
@@ -374,6 +447,22 @@ function SalesAnalysisPanel({
           }}
         >
           {errorMessage}
+        </div>
+      )}
+
+      {cacheInfo && (
+        <div
+          role="status"
+          style={{
+            marginBottom: 16,
+            padding: 10,
+            borderRadius: 8,
+            background: "rgba(255, 184, 77, 0.12)",
+            color: COLORS.textDim,
+            fontSize: 12
+          }}
+        >
+          {t("offline_cached_report")} {formatCacheTime(cacheInfo)}
         </div>
       )}
 
