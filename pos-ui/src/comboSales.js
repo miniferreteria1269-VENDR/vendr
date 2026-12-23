@@ -77,7 +77,7 @@ export const calculateComboCostRange = slots =>
     { minimum: 0, maximum: 0 }
   );
 
-export const getSaleStockMovements = items => {
+export const getSaleStockMovements = (items, includeUntrackedComponents = false) => {
   const movements = new Map();
 
   const add = (productId, quantity) => {
@@ -88,7 +88,7 @@ export const getSaleStockMovements = items => {
   for (const item of items || []) {
     if (item.combo_version && Array.isArray(item.combo_components)) {
       for (const component of item.combo_components) {
-        if (component.tracks_stock) {
+        if (includeUntrackedComponents || component.tracks_stock) {
           add(
             component.product_id,
             Number(item.quantity) * Number(component.quantity_per_combo)

@@ -45,6 +45,11 @@ from pos_backend.combo_logic import (
 from pos_backend.sale_event_ids import (
     sale_line_client_event_id,
 )
+from pos_backend.inventory_integrity import (
+    InventorySettings, StockCount, load_inventory_settings,
+    validate_counts, record_ticket_count, mark_stock_verified,
+    verification_time,
+)
 
 
 from enum import Enum
@@ -586,6 +591,11 @@ def init_db():
     ADD COLUMN IF NOT EXISTS
         ai_report_language TEXT NOT NULL DEFAULT 'es'
     """)
+    cursor.execute("""
+    ALTER TABLE stores
+    ADD COLUMN IF NOT EXISTS block_negative_stock BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS verify_intakes BOOLEAN NOT NULL DEFAULT FALSE
+    """)
 
     # ---------------------------------------------
     # CUSTOM CASH CATEGORIES
@@ -727,6 +737,11 @@ def init_db():
     ALTER TABLE products
     ADD COLUMN IF NOT EXISTS
         last_reviewed_by INTEGER
+    """)
+    cursor.execute("""
+    ALTER TABLE products
+    ADD COLUMN IF NOT EXISTS last_stock_verified_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS last_stock_verified_by INTEGER
     """)
 
     cursor.execute("""
@@ -3953,6 +3968,7 @@ class ProductSupplierPreferenceUpdate(BaseModel):
 class SaleTicket(BaseModel):
     store_id: int
     items: List[SaleItem]
+    stock_counts: List[StockCount] = Field(default_factory=list)
 
     client_id: Optional[int] = None
 
@@ -3975,6 +3991,7 @@ class IntakeItem(BaseModel):
 class IntakeTicket(BaseModel):
     store_id: int
     items: List[IntakeItem]
+    stock_counts: List[StockCount] = Field(default_factory=list)
     paid: bool = False
 
     supplier_id: Optional[int] = None
@@ -4447,6 +4464,11 @@ def create_product(
         )
 
         product_row = cursor.fetchone()
+        if tracks_stock_value:
+            mark_stock_verified(
+                cursor, store_id, product_id, current_user.user_id,
+                verification_time(),
+            )
 
         # Event and projection commit together.
         conn.commit()
@@ -4610,12 +4632,23 @@ def get_users(store_id: int | None = None):
 # -----------------------------
 
 @app.post("/sale")
-def sale_product(store_id: int, product_id: int, quantity: int):
+def sale_product(store_id: int, product_id: int, quantity: int,
+                 current_user: AuthenticatedUser = Depends(get_current_user)):
+
+    if current_user.store_id != store_id:
+        raise HTTPException(403, "Store access denied")
+    if quantity <= 0:
+        raise HTTPException(400, "Quantity must be positive")
 
     conn = db()
     cursor = conn.cursor()
 
     now = datetime.now(timezone.utc).isoformat()
+
+    settings = load_inventory_settings(cursor, store_id)
+    if settings.block_negative_stock:
+        conn.close()
+        raise HTTPException(409, "Use the sale ticket workflow for inventory verification")
 
     # -----------------------------
     # Get product snapshot + tracks_stock
@@ -4624,6 +4657,7 @@ def sale_product(store_id: int, product_id: int, quantity: int):
         SELECT name, cost, price, tracks_stock
         FROM products
         WHERE product_id = %s AND store_id = %s
+        FOR UPDATE
     """, (product_id, store_id))
 
     product = cursor.fetchone()
@@ -5675,6 +5709,35 @@ def resolve_sale_item_combo(
         "components": resolved,
     }
 
+@app.get("/inventory-settings")
+def get_inventory_settings(current_user: AuthenticatedUser = Depends(get_current_user)):
+    conn = db()
+    try:
+        with conn.cursor() as cursor:
+            return load_inventory_settings(cursor, current_user.store_id)
+    finally:
+        conn.close()
+
+
+@app.put("/inventory-settings")
+def update_inventory_settings(
+    settings: InventorySettings,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    conn = db()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """UPDATE stores SET block_negative_stock = %s, verify_intakes = %s
+                   WHERE store_id = %s""",
+                (settings.block_negative_stock, settings.verify_intakes, current_user.store_id),
+            )
+        conn.commit()
+        return settings
+    finally:
+        conn.close()
+
+
 @app.post("/sale-ticket")
 def sale_ticket(
     ticket: SaleTicket,
@@ -5897,6 +5960,7 @@ def sale_ticket(
         reorder_reminders = []
         negative_stock_items = {}
         ticket_stock_movements = {}
+        inventory_settings = load_inventory_settings(cursor, ticket.store_id)
 
         # -------------------------------------------------
         # PROCESS SALE ITEMS
@@ -6120,6 +6184,18 @@ def sale_ticket(
                     },
                 )
                 movement["quantity"] += quantity
+
+        counts = validate_counts(
+            ticket_stock_movements, ticket.stock_counts,
+            "sale", inventory_settings.block_negative_stock,
+        )
+        for stock_product_id, count in counts.items():
+            movement = ticket_stock_movements[stock_product_id]
+            record_ticket_count(
+                cursor, ticket, stock_product_id, count,
+                movement["previous_stock"], current_user.user_id, "sale",
+            )
+            movement["previous_stock"] = count.counted_total
 
         # Aggregate the entire ticket before updating inventory. A product
         # sold normally and consumed by one or more combos is therefore
@@ -6415,10 +6491,18 @@ def sale_ticket(
 # -----------------------------
 
 @app.post("/intake")
-def intake_product(store_id:int,product_id:int,quantity:int,cost:float,price:float):
+def intake_product(store_id:int,product_id:int,quantity:int,cost:float,price:float,
+                   current_user: AuthenticatedUser = Depends(get_current_user)):
+
+    if current_user.store_id != store_id:
+        raise HTTPException(403, "Store access denied")
 
     conn=db()
     cursor=conn.cursor()
+    settings = load_inventory_settings(cursor, store_id)
+    if settings.verify_intakes:
+        conn.close()
+        raise HTTPException(409, "Use the intake ticket workflow for inventory verification")
 
     now = datetime.now(timezone.utc).isoformat()
 
@@ -7286,6 +7370,28 @@ def intake_ticket(
         total_cost = 0.0
         price_changes_recorded = 0
 
+        inventory_settings = load_inventory_settings(cursor, ticket.store_id)
+        intake_quantities = {}
+        for item in ticket.items:
+            if item.product_id in intake_quantities:
+                raise HTTPException(400, "Duplicate intake product")
+            intake_quantities[item.product_id] = item.quantity
+        cursor.execute(
+            """SELECT product_id, name, COALESCE(stock, 0), tracks_stock
+               FROM products WHERE store_id = %s AND is_active = 1
+                 AND product_id = ANY(%s) ORDER BY product_id FOR UPDATE""",
+            (ticket.store_id, list(intake_quantities)),
+        )
+        intake_movements = {
+            row[0]: {"name": row[1], "previous_stock": row[2],
+                     "quantity": intake_quantities[row[0]]}
+            for row in cursor.fetchall() if row[3] == 1
+        }
+        counts = validate_counts(
+            intake_movements, ticket.stock_counts,
+            "intake", inventory_settings.verify_intakes,
+        )
+
         # ---------------------------------------------
         # PROCESS INTAKE ITEMS
         # ---------------------------------------------
@@ -7486,6 +7592,14 @@ def intake_ticket(
                     ticket.store_id
                 )
             )
+
+            if item.product_id in counts:
+                movement = intake_movements[item.product_id]
+                record_ticket_count(
+                    cursor, ticket, item.product_id, counts[item.product_id],
+                    movement["previous_stock"] + quantity,
+                    current_user.user_id, "intake",
+                )
 
             # -----------------------------------------
             # LEARN PRODUCT-SUPPLIER RELATIONSHIP
@@ -7751,6 +7865,7 @@ def get_products(
                 products.created_at,
                 products.last_reviewed_at,
                 products.last_reviewed_by,
+                products.last_stock_verified_at,
                 EXISTS (
                     SELECT 1
                     FROM product_combos combo
@@ -7822,8 +7937,11 @@ def get_products(
                 "last_reviewed_by":
                     row[11],
 
+                "last_stock_verified_at":
+                    row[12],
+
                 "is_combo":
-                    bool(row[12])
+                    bool(row[13])
             })
 
         return {
@@ -7897,6 +8015,7 @@ def search_products(
                 low_stock_threshold,
                 location_code,
                 created_at,
+                last_stock_verified_at,
                 EXISTS (
                     SELECT 1
                     FROM product_combos combo
@@ -7975,8 +8094,11 @@ def search_products(
                 "created_at":
                     row[9],
 
+                "last_stock_verified_at":
+                    row[10],
+
                 "is_combo":
-                    bool(row[10])
+                    bool(row[11])
             })
 
         return {
@@ -8215,7 +8337,8 @@ def stock_adjustment(
                 cost,
                 price,
                 tracks_stock,
-                low_stock_threshold
+                low_stock_threshold,
+                last_stock_verified_at
             FROM products
             WHERE product_id = %s
               AND store_id = %s
@@ -8242,7 +8365,8 @@ def stock_adjustment(
             cost,
             price,
             tracks_stock,
-            low_stock_threshold
+            low_stock_threshold,
+            last_stock_verified_at
         ) = product
 
         if tracks_stock != 1:
@@ -8280,7 +8404,9 @@ def stock_adjustment(
                             expected_stock,
 
                         "current_stock":
-                            previous_stock
+                            previous_stock,
+                        "last_stock_verified_at":
+                            last_stock_verified_at.isoformat() if last_stock_verified_at else None
                     }
                 )
 
@@ -8292,18 +8418,10 @@ def stock_adjustment(
                 new_stock - previous_stock
             )
 
-            if stock_delta == 0:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "Counted stock is unchanged"
-                    )
-                )
-
             quantity = abs(stock_delta)
             direction = (
                 "positive"
-                if stock_delta > 0
+                if stock_delta >= 0
                 else "negative"
             )
         else:
@@ -8330,6 +8448,7 @@ def stock_adjustment(
         )
 
         note_parts = []
+        note_parts.append(f"User: {current_user.user_id}")
 
         if data.reason:
             note_parts.append(
@@ -8426,6 +8545,10 @@ def stock_adjustment(
             )
         )
 
+        mark_stock_verified(
+            cursor, data.store_id, data.product_id, current_user.user_id,
+            verification_time(data.client_created_at),
+        )
         conn.commit()
 
         reminder = (
@@ -11205,6 +11328,7 @@ def quick_items(
                 p.price,
                 p.tracks_stock,
                 p.location_code,
+                p.last_stock_verified_at,
                 COUNT(*) AS sale_count
 
             FROM events e
@@ -11226,7 +11350,8 @@ def quick_items(
                 p.cost,
                 p.price,
                 p.tracks_stock,
-                p.location_code
+                p.location_code,
+                p.last_stock_verified_at
 
             ORDER BY
                 sale_count DESC,
@@ -11266,8 +11391,11 @@ def quick_items(
                 "location_code":
                     row[6],
 
+                "last_stock_verified_at":
+                    row[7],
+
                 "sale_count":
-                    int(row[7] or 0)
+                    int(row[8] or 0)
             })
 
         return {

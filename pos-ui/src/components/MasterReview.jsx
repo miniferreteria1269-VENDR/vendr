@@ -361,7 +361,7 @@ function MasterReview({ storeId, onProductsChanged }) {
         await saveProductBasics();
       }
 
-      if (stockChanged) {
+      if (stockChanged || form.tracksStock) {
         changesStarted = true;
         await apiClient.post("/stock-adjustment", {
           store_id: storeId,

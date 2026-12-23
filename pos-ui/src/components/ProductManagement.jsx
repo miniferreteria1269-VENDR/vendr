@@ -1738,11 +1738,6 @@ export function StockAdjustment({
       return;
     }
 
-    if (stockDifference === 0) {
-      alert(t("same_stock_value"));
-      return;
-    }
-
     const clientEventId =
       createAdjustmentClientEventId();
 
@@ -1796,7 +1791,8 @@ export function StockAdjustment({
         await applyLocalStockCountToCatalog(
           storeId,
           selected.product_id,
-          numericCountedTotal
+          numericCountedTotal,
+          clientCreatedAt
         );
       }
 
@@ -1830,6 +1826,9 @@ export function StockAdjustment({
               selected.product_id,
               serverStock
             );
+            await offlineDb.products.update([storeId, selected.product_id], {
+              last_stock_verified_at: detail.last_stock_verified_at ?? null
+            });
 
             setProducts(previous =>
               previous.map(product =>
@@ -2112,15 +2111,13 @@ export function StockAdjustment({
               onClick={submit}
               disabled={
                 submitting ||
-                !hasValidCount ||
-                stockDifference === 0
+                !hasValidCount
               }
               style={{
                 ...btnPrimary,
                 opacity:
                   submitting ||
-                  !hasValidCount ||
-                  stockDifference === 0
+                  !hasValidCount
                     ? 0.6
                     : 1
               }}

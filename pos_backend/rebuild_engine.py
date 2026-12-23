@@ -12,14 +12,15 @@ def rebuild_products(store_id):
     # rebuild utility is run directly.
     cursor.execute(
         """
-        SELECT product_id, last_reviewed_at, last_reviewed_by
+        SELECT product_id, last_reviewed_at, last_reviewed_by,
+               last_stock_verified_at, last_stock_verified_by
         FROM products
         WHERE store_id = %s
         """,
         (store_id,)
     )
     review_metadata = {
-        row[0]: (row[1], row[2])
+        row[0]: tuple(row[1:])
         for row in cursor.fetchall()
     }
 
@@ -79,8 +80,8 @@ def rebuild_products(store_id):
     for product_id, p in engine.products.items():
 
         name = product_names.get(product_id, "Unknown")
-        last_reviewed_at, last_reviewed_by = (
-            review_metadata.get(product_id, (None, None))
+        last_reviewed_at, last_reviewed_by, verified_at, verified_by = (
+            review_metadata.get(product_id, (None, None, None, None))
         )
 
         cursor.execute("""
@@ -95,10 +96,12 @@ def rebuild_products(store_id):
                 is_active,
                 created_at,
                 last_reviewed_at,
-                last_reviewed_by
+                last_reviewed_by,
+                last_stock_verified_at,
+                last_stock_verified_by
             )
             VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s, NOW(), %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, NOW(), %s, %s, %s, %s
             )
         """, (
             product_id,
@@ -110,7 +113,9 @@ def rebuild_products(store_id):
             1,
             1,
             last_reviewed_at,
-            last_reviewed_by
+            last_reviewed_by,
+            verified_at,
+            verified_by
         ))
 
     conn.commit()

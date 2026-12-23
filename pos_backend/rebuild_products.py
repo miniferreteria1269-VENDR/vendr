@@ -70,7 +70,9 @@ def rebuild_products(store_id: int):
             SELECT
                 product_id,
                 last_reviewed_at,
-                last_reviewed_by
+                last_reviewed_by,
+                last_stock_verified_at,
+                last_stock_verified_by
             FROM products
             WHERE store_id = %s
             """,
@@ -80,7 +82,7 @@ def rebuild_products(store_id: int):
         )
 
         review_metadata = {
-            row[0]: (row[1], row[2])
+            row[0]: tuple(row[1:])
             for row in cursor.fetchall()
         }
 
@@ -498,10 +500,12 @@ def rebuild_products(store_id: int):
 
             (
                 last_reviewed_at,
-                last_reviewed_by
+                last_reviewed_by,
+                last_stock_verified_at,
+                last_stock_verified_by
             ) = review_metadata.get(
                 product_id,
-                (None, None)
+                (None, None, None, None)
             )
 
             cursor.execute(
@@ -519,7 +523,9 @@ def rebuild_products(store_id: int):
                     is_active,
                     created_at,
                     last_reviewed_at,
-                    last_reviewed_by
+                    last_reviewed_by,
+                    last_stock_verified_at,
+                    last_stock_verified_by
                 )
                 VALUES (
                     %s,
@@ -533,6 +539,8 @@ def rebuild_products(store_id: int):
                     %s,
                     %s,
                     NOW(),
+                    %s,
+                    %s,
                     %s,
                     %s
                 )
@@ -558,7 +566,9 @@ def rebuild_products(store_id: int):
                     lst_reviewed,
                     1,
                     last_reviewed_at,
-                    last_reviewed_by
+                    last_reviewed_by,
+                    last_stock_verified_at,
+                    last_stock_verified_by
                 )
             )
 

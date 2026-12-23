@@ -311,7 +311,7 @@ const pendingEventsForStore = async storeId => {
     .where("store_id")
     .equals(Number(storeId))
     .filter(event =>
-      event.status === "pending" &&
+      ["pending", "inventory_conflict"].includes(event.status) &&
       ["sale", "return"].includes(event.event_type)
     )
     .toArray();

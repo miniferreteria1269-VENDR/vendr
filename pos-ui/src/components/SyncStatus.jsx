@@ -14,6 +14,8 @@ import {
 import {
   syncPendingEvents
 } from "../syncPendingEvents";
+import { useLang } from "../LanguageContext";
+import StockVerificationModal from "./StockVerificationModal";
 
 const EVENT_LABELS = {
   sale: "Sale",
@@ -51,8 +53,11 @@ const formatDateTime = value => {
 
 function SyncStatus({
   storeId,
-  compact = false
+  compact = false,
+  onSyncComplete
 }) {
+  const { t } = useLang();
+  const [reviewEvent, setReviewEvent] = useState(null);
   const [online, setOnline] =
     useState(navigator.onLine);
 
@@ -173,7 +178,8 @@ function SyncStatus({
 
     try {
       const result =
-        await syncPendingEvents();
+        await syncPendingEvents(storeId);
+      if (result.synced > 0) await onSyncComplete?.();
 
       if (result.alreadyRunning) {
         setLastSyncMessage(
@@ -411,7 +417,9 @@ function SyncStatus({
                               : "#facc15"
                         }}
                       >
-                        {event.status === "conflict"
+                        {event.status === "inventory_conflict"
+                          ? t("integrity_sync_review")
+                          : event.status === "conflict"
                           ? "Review needed"
                           : Number(
                               event.retry_count || 0
@@ -444,6 +452,13 @@ function SyncStatus({
                       </div>
                     )}
 
+                    {event.status === "inventory_conflict" && (
+                      <button type="button" style={secondaryButtonStyle}
+                        disabled={!online || syncing}
+                        onClick={() => setReviewEvent(event)}>
+                        {t("integrity_resolve_queued")}
+                      </button>
+                    )}
                     {event.status === "conflict" && (
                       <button
                         type="button"
@@ -521,6 +536,31 @@ function SyncStatus({
             )}
           </div>
         </div>
+      )}
+      {reviewEvent && Number(reviewEvent.store_id) === Number(storeId) && (
+        <StockVerificationModal key={reviewEvent.client_event_id}
+          mode={reviewEvent.inventory_conflict.mode}
+          items={reviewEvent.inventory_conflict.items}
+          queued
+          conflict
+          busy={syncing}
+          onCancel={() => setReviewEvent(null)}
+          onConfirm={async counts => {
+            // Keep the original sale/intake identity and financial facts.
+            // The historical count is explicitly reconciled against the
+            // server snapshot at the point where ordered sync was blocked.
+            try {
+              await offlineDb.pendingEvents.update(reviewEvent.client_event_id, {
+                payload: {...reviewEvent.payload, stock_counts: counts},
+                status: "pending", inventory_conflict: null,
+                inventory_reconciliation_pending: true
+              });
+              setReviewEvent(null);
+              await handleSyncNow();
+            } catch {
+              setLastSyncMessage(t("integrity_sync_review"));
+            }
+          }}/>
       )}
     </>
   );
