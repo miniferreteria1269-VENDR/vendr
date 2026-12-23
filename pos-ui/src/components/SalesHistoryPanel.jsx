@@ -7,11 +7,15 @@ import { useLang } from "../LanguageContext";
 import apiClient from "../apiClient";
 import ReceiptModal from "./ReceiptModal";
 import {
-cacheReportRange,
 cacheTicketDetails,
 getCachedReportRange,
 getCachedTicketDetails
 } from "../offlineReports";
+import {
+buildLocalSalesHistory,
+getLocalTicketDetails,
+syncSalesLedger
+} from "../offlineSalesLedger";
 
 import {
 COLORS,
@@ -129,6 +133,9 @@ useState("");
 const [detailsCacheInfo, setDetailsCacheInfo] =
 useState(null);
 
+const [pendingTicketCount, setPendingTicketCount] =
+useState(0);
+
 const invalidDateRange =
 !startDate ||
 !endDate ||
@@ -147,85 +154,82 @@ setLoading(true);
 setLoadError("");
 
 try {
-  const response =
-    await apiClient.get(
-      "/sales-history",
-      {
-        params: {
-          store_id: storeId,
-          start_date: startDate,
-          end_date: endDate
-        }
-      }
+  if (navigator.onLine) {
+    try {
+      await syncSalesLedger(storeId);
+    } catch (syncError) {
+      console.warn(
+        "SALES LEDGER REFRESH ERROR:",
+        syncError
+      );
+    }
+  }
+
+  const localHistory =
+    await buildLocalSalesHistory({
+      storeId,
+      startDate,
+      endDate
+    });
+
+  if (
+    localHistory.last_synced_at ||
+    localHistory.sales.length > 0 ||
+    localHistory.pending_ticket_count > 0
+  ) {
+    setSales(localHistory.sales);
+    setPendingTicketCount(
+      localHistory.pending_ticket_count || 0
     );
+    setCacheInfo(
+      !navigator.onLine
+        ? localHistory.last_synced_at
+        : null
+    );
+    return;
+  }
 
-  setSales(
-    response.data.sales || []
-  );
-
-  setCacheInfo(null);
+  let cached = null;
 
   try {
-    await cacheReportRange({
+    cached = await getCachedReportRange({
       storeId,
       kind: "sales-history",
       startDate,
-      endDate,
-      data: response.data
+      endDate
     });
   } catch (cacheError) {
     console.error(
-      "SALES HISTORY CACHE ERROR:",
+      "LEGACY SALES HISTORY CACHE READ ERROR:",
       cacheError
     );
   }
+
+  if (!cached) {
+    throw new Error(
+      t("offline_ledger_not_ready")
+    );
+  }
+
+  setSales(cached.data?.sales || []);
+  setPendingTicketCount(0);
+  setCacheInfo(cached.cached_at);
 } catch (error) {
   console.error(
     "SALES HISTORY LOAD ERROR:",
     error
   );
 
-  const canUseCache =
-    !error.response ||
-    error.response.status >= 500;
-
-  let cached = null;
-
-  if (canUseCache) {
-    try {
-      cached =
-        await getCachedReportRange({
-          storeId,
-          kind: "sales-history",
-          startDate,
-          endDate
-        });
-    } catch (cacheError) {
-      console.error(
-        "SALES HISTORY CACHE READ ERROR:",
-        cacheError
-      );
-    }
-  }
-
-  if (cached) {
-    setSales(
-      cached.data?.sales || []
-    );
-    setCacheInfo(cached.cached_at);
-  } else {
-    setSales([]);
-    setCacheInfo(null);
-    setLoadError(
-      canUseCache
-        ? t("offline_report_unavailable")
-        : String(
-            error.response?.data?.detail ||
-            error.message ||
-            t("offline_report_unavailable")
-          )
-    );
-  }
+  setSales([]);
+  setPendingTicketCount(0);
+  setCacheInfo(null);
+  setLoadError(
+    String(
+      error.response?.data?.detail ||
+      error.message ||
+      t("offline_ledger_not_ready")
+    )
+  );
 } finally {
   setLoading(false);
 }
@@ -233,9 +237,14 @@ try {
 };
 
 useEffect(() => {
-if (storeId) {
-loadSales();
-}
+if (!storeId) return undefined;
+
+const timeoutId = window.setTimeout(
+loadSales,
+0
+);
+
+return () => window.clearTimeout(timeoutId);
 }, [storeId]);
 
 const openTicket = async sale => {
@@ -246,6 +255,38 @@ return;
 setDetailsLoading(true);
 
 try {
+  const localDetails =
+    await getLocalTicketDetails({
+      storeId,
+      ticketId: sale.ticket_id,
+      ticketClientEventId:
+        sale.ticket_client_event_id
+    });
+
+  if (localDetails) {
+    setTicketDetails(
+      localDetails.items || []
+    );
+    setSelectedTicket(
+      sale.ticket_id ??
+      sale.local_ticket_key
+    );
+    setSelectedSale(sale);
+    setTicketMetadata(localDetails);
+    setDetailsCacheInfo(
+      sale.is_pending
+        ? "pending"
+        : null
+    );
+    return;
+  }
+
+  if (sale.ticket_id == null) {
+    throw new Error(
+      t("offline_ticket_unavailable")
+    );
+  }
+
   const response =
     await apiClient.get(
       "/ticket-details",
@@ -362,6 +403,11 @@ timeStyle: "short"
 const getTicketNumber = sale =>
 sale?.store_ticket_number ??
 sale?.ticket_number ??
+(
+sale?.is_pending
+  ? t("pending_synchronization")
+  : null
+) ??
 sale?.ticket_id ??
 "—";
 
@@ -635,6 +681,23 @@ marginBottom: 12
       </div>
     )}
 
+    {pendingTicketCount > 0 && (
+      <div
+        role="status"
+        style={{
+          marginBottom: 12,
+          padding: "8px 10px",
+          borderRadius: 8,
+          background: "rgba(255, 184, 77, 0.12)",
+          color: COLORS.textDim,
+          fontSize: 12
+        }}
+      >
+        {t("offline_pending_history")
+          .replace("{count}", pendingTicketCount)}
+      </div>
+    )}
+
     {loadError && (
       <div
         role="alert"
@@ -820,7 +883,9 @@ marginBottom: 12
               fontSize: 12
             }}
           >
-            {t("offline_cached_ticket")} {formatCacheTime(detailsCacheInfo)}
+            {detailsCacheInfo === "pending"
+              ? t("pending_synchronization")
+              : `${t("offline_cached_ticket")} ${formatCacheTime(detailsCacheInfo)}`}
           </div>
         )}
 

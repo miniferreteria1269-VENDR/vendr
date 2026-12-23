@@ -12038,6 +12038,207 @@ def product_movement_summary(
         if conn:
             conn.close()
             
+@app.get("/offline-sales-ledger")
+def offline_sales_ledger(
+    store_id: int,
+    after_event_id: int = 0,
+    page_size: int = Query(
+        default=500,
+        ge=1,
+        le=1000
+    ),
+    current_user: AuthenticatedUser = Depends(
+        get_current_user
+    )
+):
+    """Return append-only sale/return facts for local reporting.
+
+    The endpoint is deliberately paged by event_id so a device can
+    incrementally maintain an offline ledger without repeatedly
+    downloading the complete sales history.
+    """
+    if current_user.store_id != store_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Store access denied"
+        )
+
+    conn = None
+    cursor = None
+
+    try:
+        conn = db()
+        cursor = conn.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                e.event_id,
+                e.event_type,
+                e.product_id,
+                e.product_name_at_time,
+                e.quantity,
+                e.cost_at_time,
+                e.price_at_time,
+                e.event_datetime,
+                e.ticket_id,
+                e.store_ticket_number,
+                e.client_id,
+                e.client_name_at_time,
+                e.client_event_id,
+                e.client_created_at,
+                e.original_sale_ticket_id,
+                e.original_sale_event_id,
+                CASE
+                    WHEN e.event_type = 'sale'
+                    THEN (
+                        SELECT first_sale.client_event_id
+                        FROM events first_sale
+                        WHERE first_sale.store_id = e.store_id
+                          AND first_sale.ticket_id = e.ticket_id
+                          AND first_sale.event_type = 'sale'
+                        ORDER BY first_sale.event_id ASC
+                        LIMIT 1
+                    )
+                    ELSE e.client_event_id
+                END AS ticket_client_event_id,
+                EXISTS (
+                    SELECT 1
+                    FROM credit_tickets ct
+                    WHERE ct.store_id = e.store_id
+                      AND ct.ticket_id = e.ticket_id
+                ) AS is_credit
+            FROM events e
+            WHERE e.store_id = %s
+              AND e.event_type IN ('sale', 'return')
+              AND e.event_id > %s
+            ORDER BY e.event_id ASC
+            LIMIT %s
+            """,
+            (
+                store_id,
+                max(int(after_event_id or 0), 0),
+                page_size + 1
+            )
+        )
+
+        rows = cursor.fetchall()
+        has_more = len(rows) > page_size
+        page_rows = rows[:page_size]
+
+        sale_event_ids = [
+            int(row[0])
+            for row in page_rows
+            if row[1] == "sale"
+        ]
+        combo_components = {}
+
+        if sale_event_ids:
+            cursor.execute(
+                """
+                SELECT
+                    sale_event_id,
+                    combo_version,
+                    combo_slot_id,
+                    slot_label,
+                    selection_type,
+                    component_product_id,
+                    component_name_at_time,
+                    quantity_per_combo,
+                    cost_at_time,
+                    tracks_stock_at_time
+                FROM sale_combo_components
+                WHERE store_id = %s
+                  AND sale_event_id = ANY(%s)
+                ORDER BY
+                    sale_event_id,
+                    sale_combo_component_id
+                """,
+                (store_id, sale_event_ids)
+            )
+
+            for component in cursor.fetchall():
+                combo_components.setdefault(
+                    int(component[0]),
+                    []
+                ).append({
+                    "combo_version": int(component[1]),
+                    "slot_id": int(component[2]),
+                    "slot_label": component[3],
+                    "selection_type": component[4],
+                    "product_id": int(component[5]),
+                    "name": component[6],
+                    "quantity_per_combo": int(component[7]),
+                    "cost": float(component[8] or 0),
+                    "tracks_stock": bool(component[9])
+                })
+
+        events = []
+
+        for row in page_rows:
+            server_datetime = row[7]
+
+            events.append({
+                "event_id": int(row[0]),
+                "event_type": row[1],
+                "product_id": row[2],
+                "name": row[3],
+                "quantity": int(row[4] or 0),
+                "cost": float(row[5] or 0),
+                "price": float(row[6] or 0),
+                "event_datetime": (
+                    server_datetime.isoformat()
+                    if hasattr(server_datetime, "isoformat")
+                    else server_datetime
+                ),
+                "ticket_id": row[8],
+                "store_ticket_number": row[9],
+                "client_id": row[10],
+                "client_name_at_time": row[11],
+                "client_event_id": row[12],
+                "client_created_at": row[13],
+                "original_sale_ticket_id": row[14],
+                "original_sale_event_id": row[15],
+                "ticket_client_event_id": row[16],
+                "is_credit": bool(row[17]),
+                "combo_components": combo_components.get(
+                    int(row[0]),
+                    []
+                )
+            })
+
+        return {
+            "events": events,
+            "has_more": has_more,
+            "next_after_event_id": (
+                int(page_rows[-1][0])
+                if page_rows
+                else max(int(after_event_id or 0), 0)
+            )
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        print(
+            "OFFLINE SALES LEDGER ERROR:",
+            repr(error)
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to synchronize offline sales ledger"
+        )
+
+    finally:
+        if cursor:
+            cursor.close()
+
+        if conn:
+            conn.close()
+
+
 @app.get("/sales-history")
 def sales_history(
     store_id: int,
