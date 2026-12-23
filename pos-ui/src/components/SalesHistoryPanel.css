@@ -1,0 +1,130 @@
+.sales-history-panel,
+.sales-history-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sales-history-heading,
+.sales-history-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sales-history-heading {
+  justify-content: space-between;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.sales-history-switch button {
+  background: #222733;
+  color: #e6edf3;
+  border: 1px solid #2f3542;
+  border-radius: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.sales-history-switch button[aria-pressed="true"] {
+  background: #3aa0ff;
+  color: #0f1115;
+  font-weight: 600;
+}
+
+.sales-history-filters {
+  flex-shrink: 0;
+}
+
+.sales-history-note {
+  font-size: 12px;
+  color: #9da7b3;
+  margin-bottom: 6px;
+}
+
+.sales-history-list > * {
+  flex-shrink: 0;
+}
+
+.sales-history-products {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.sales-history-products th,
+.sales-history-products td {
+  text-align: right;
+  padding: 10px 8px;
+  border-bottom: 1px solid #2f3542;
+  overflow-wrap: anywhere;
+}
+
+.sales-history-products th:first-child {
+  text-align: left;
+  width: 43%;
+}
+
+.sales-history-products th:nth-child(2) {
+  width: 17%;
+}
+
+.sales-history-products thead th {
+  position: sticky;
+  top: 0;
+  background: #222733;
+  font-size: .85em;
+  z-index: 1;
+}
+
+.sales-history-products tbody th {
+  font-weight: 500;
+}
+
+.sales-history-products tbody tr:nth-child(odd) {
+  background: #222733;
+}
+
+.sales-history-products .history-revenue {
+  color: #3aa0ff;
+}
+
+@media (max-width: 600px), (max-height: 500px) {
+  .sales-history-card {
+    padding: 8px !important;
+  }
+  .sales-history-heading {
+    margin-bottom: 6px;
+  }
+  .sales-history-heading h2 {
+    font-size: 1rem;
+  }
+  .sales-history-switch button {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .sales-history-filters {
+    margin-bottom: 6px !important;
+  }
+  .sales-history-filters input {
+    flex: 1 1 100px;
+    width: 0;
+    min-width: 100px;
+  }
+  .sales-history-products {
+    font-size: 12px;
+  }
+  .sales-history-products th,
+  .sales-history-products td {
+    padding: 6px 4px;
+  }
+  .sales-history-products th:first-child {
+    width: 38%;
+  }
+  .sales-history-products th:nth-child(2) {
+    width: 18%;
+  }
+}

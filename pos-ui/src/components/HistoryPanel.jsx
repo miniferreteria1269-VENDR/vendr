@@ -19,13 +19,21 @@ function HistoryPanel({ storeId, storeName }) {
   });
 
   return (
-    <div>
+    <div style={{
+      display: "flex",
+      flexDirection: "column",
+      flex: 1,
+      minHeight: 0,
+      minWidth: 0,
+      overflowY: historyView === "intakes" ? "auto" : "hidden",
+    }}>
       <div
         style={{
           display: "flex",
           gap: 8,
           marginBottom: 12,
           flexWrap: "wrap",
+          flexShrink: 0,
         }}
       >
         <button
@@ -47,6 +55,7 @@ function HistoryPanel({ storeId, storeName }) {
 
       {historyView === "sales" && (
         <SalesHistoryPanel
+          key={storeId}
           storeId={storeId}
           storeName={storeName}
         />
