@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState
 } from "react";
 import axios from "axios";
@@ -29,6 +30,12 @@ import TransferPanel from "./components/TransferPanel";
 import ReorderCleanupModal from "./components/ReorderCleanupModal";
 import ProductMovementOptions from "./components/ProductMovementOptions";
 import NegativeStockSalePrompt from "./components/NegativeStockSalePrompt";
+import StockVerificationModal from "./components/StockVerificationModal";
+import InventorySettings from "./components/InventorySettings";
+import {
+  defaultInventorySettings, buildVerificationItems,
+  inventoryConflict, isStockEvent, assertLocalCounts
+} from "./inventoryIntegrity";
 // Client management navigation and view
 import ClientManagement from "./components/ClientManagement";
 import ReceiptModal from "./components/ReceiptModal";
@@ -41,7 +48,6 @@ import {
 import {
   cacheProducts,
   getCachedProducts,
-  searchCachedProducts,
   applyLocalSaleToCatalog,
   applyLocalIntakeToCatalog
 } from "./offlineCatalog";
@@ -51,13 +57,13 @@ import {
 } from "./productCombos";
 import {
   comboSelectionSignature,
-  getSaleStockMovements,
   replaceComboLineConfiguration
 } from "./comboSales";
 
 import {
   savePendingEvent,
   submitPendingEvent,
+  hasEarlierStockEvents,
   migratePendingSalesToEvents,
   PENDING_EVENT_SYNCED_EVENT
 } from "./offlineEvents";
@@ -231,10 +237,15 @@ function App() {
     return saved ? Number(saved) : null;
   });
 
-  const [products, setProducts] = useState([]);
+  const [catalog, setProducts] = useState([]);
   const [productCombos, setProductCombos] = useState([]);
   const [pendingComboProduct, setPendingComboProduct] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const products = normalizedSearch
+    ? catalog.filter(product => [product.name, product.location_code, product.product_id]
+        .some(value => String(value ?? "").toLowerCase().includes(normalizedSearch)))
+    : catalog;
   const [intakePaid, setIntakePaid] = useState(false);
   const [intakeSuppliers, setIntakeSuppliers] = useState([]);
   const [saleClients, setSaleClients] = useState([]);
@@ -271,6 +282,61 @@ function App() {
   ] = useState(null);
 
   const storeId = user?.store_id;
+  const activeStoreRef = useRef(storeId);
+  useEffect(() => { activeStoreRef.current = storeId; }, [storeId]);
+  const [inventorySettingsState, setInventorySettingsState] = useState(null);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [verification, setVerification] = useState(null);
+  const [finalizingSale, setFinalizingSale] = useState(false);
+  const ticketFinalizing = useRef(false);
+  const settingsKey = `vendr_inventory_settings_${storeId}`;
+  const settings = inventorySettingsState?.storeId === storeId
+    ? inventorySettingsState.settings : defaultInventorySettings;
+  const settingsReady = inventorySettingsState?.storeId === storeId;
+
+  const refreshInventorySettings = useCallback(async () => {
+    if (!storeId) return null;
+    try {
+      const response = await apiClient.get("/inventory-settings");
+      if (activeStoreRef.current !== storeId) return null;
+      localStorage.setItem(settingsKey, JSON.stringify(response.data));
+      setInventorySettingsState({ storeId, settings: response.data });
+      return response.data;
+    } catch {
+      if (activeStoreRef.current !== storeId) return null;
+      try {
+        const cached = JSON.parse(localStorage.getItem(settingsKey));
+        if (cached) {
+          setInventorySettingsState({ storeId, settings: cached });
+          return cached;
+        }
+      } catch { /* no usable cache */ }
+      return null;
+    }
+  }, [storeId, settingsKey]);
+
+  useEffect(() => {
+    if (!storeId) return;
+    void Promise.resolve().then(refreshInventorySettings);
+    window.addEventListener("online", refreshInventorySettings);
+    window.addEventListener("focus", refreshInventorySettings);
+    return () => {
+      window.removeEventListener("online", refreshInventorySettings);
+      window.removeEventListener("focus", refreshInventorySettings);
+    };
+  }, [storeId, refreshInventorySettings]);
+
+  const updateInventorySettings = async next => {
+    setSettingsSaving(true);
+    try {
+      if (!next) { await refreshInventorySettings(); return; }
+      const response = await apiClient.put("/inventory-settings", next);
+      if (activeStoreRef.current !== storeId) return;
+      localStorage.setItem(settingsKey, JSON.stringify(response.data));
+      setInventorySettingsState({ storeId, settings: response.data });
+    } catch { alert(t("integrity_settings_online")); }
+    finally { setSettingsSaving(false); }
+  };
   const trialExpiresAt = user?.trial_expires_at ? new Date(user.trial_expires_at) : null;
   const trialReadOnly = user?.account_type === "trial" && trialExpiresAt && trialExpiresAt.getTime() <= Date.now();
   const trialDaysRemaining = user?.account_type === "trial" && trialExpiresAt
@@ -1032,6 +1098,8 @@ function App() {
   );
 
   setUser(null);
+  setProducts([]);
+  setVerification(null);
   setTickets([]);
   setActiveTicket(null);
   setReorderCleanupItems([]);
@@ -1122,12 +1190,12 @@ function App() {
           )
       );
 
-      setProducts(sorted);
-
+      if (activeStoreRef.current !== storeId) return;
       await cacheProducts(
         storeId,
         sorted
       );
+      if (activeStoreRef.current === storeId) setProducts(await getCachedProducts(storeId));
     } catch (error) {
       console.error(
         "PRODUCT LOAD ERROR:",
@@ -1140,7 +1208,7 @@ function App() {
             storeId
           );
 
-        setProducts(cached);
+        if (activeStoreRef.current === storeId) setProducts(cached);
       } catch (cacheError) {
         console.error(
           "CACHED PRODUCT LOAD ERROR:",
@@ -1166,69 +1234,10 @@ function App() {
     }
   };
 
-  const searchProducts = async term => {
-    if (!storeId) return;
-
-    try {
-      const response =
-        await apiClient.get(
-          "/products/search",
-          {
-            params: {
-              store_id: storeId,
-              name: term
-            }
-          }
-        );
-
-      const data =
-        response.data.products ??
-        response.data ??
-        [];
-
-      setProducts(data);
-    } catch (error) {
-      console.error(
-        "PRODUCT SEARCH ERROR:",
-        error
-      );
-
-      try {
-        const cachedResults =
-          await searchCachedProducts(
-            storeId,
-            term
-          );
-
-        setProducts(cachedResults);
-      } catch (cacheError) {
-        console.error(
-          "CACHED PRODUCT SEARCH ERROR:",
-          cacheError
-        );
-      }
-    }
-  };
   useEffect(() => {
     loadProducts();
     loadProductCombos();
   }, [storeId]);
-
-  useEffect(() => {
-    const delay = setTimeout(() => {
-      if (!storeId) return;
-
-      if (!searchTerm.trim()) {
-        loadProducts();
-      } else {
-        searchProducts(searchTerm);
-      }
-    }, 300);
-
-    return () => {
-      clearTimeout(delay);
-    };
-  }, [searchTerm, storeId]);
 
   // -------------------------------------------------
   // PENDING-SALE SYNCHRONIZATION
@@ -1268,7 +1277,7 @@ function App() {
       }
 
       const results =
-        await syncPendingEvents();
+        await syncPendingEvents(storeId);
 
       try {
         await syncSalesLedger(storeId);
@@ -1333,6 +1342,7 @@ function App() {
           `${results.failed} pending event(s) remain unsynchronized.`
         );
       }
+      void refreshInventorySettings();
     } catch (error) {
       /*
        * A failed retry is expected when Render
@@ -1593,7 +1603,7 @@ function App() {
     if (!currentTicket) return;
 
     const fullProduct =
-      products.find(
+      catalog.find(
         item =>
           item.product_id ===
           product.product_id
@@ -1667,7 +1677,7 @@ function App() {
     );
 
     if (!combo) {
-      const fullProduct = products.find(
+      const fullProduct = catalog.find(
         candidate => Number(candidate.product_id) === Number(product.product_id)
       ) || product;
       if (fullProduct.is_combo) {
@@ -1697,7 +1707,7 @@ function App() {
     }
 
     setPendingComboProduct({
-      product: products.find(
+      product: catalog.find(
         product => Number(product.product_id) === Number(item.product_id)
       ) || item,
       combo,
@@ -1726,13 +1736,73 @@ function App() {
   // FINALIZE SALE
   // -------------------------------------------------
 
-  const finalizeSale = async () => {
+  const checkTicketInventory = async (mode, counts) => {
+    if (currentTicket.client_event_id &&
+        await offlineDb.pendingEvents.get(currentTicket.client_event_id)) {
+      alert(t("integrity_ticket_already_queued"));
+      return null;
+    }
+    let effectiveSettings = settings;
+    if (!settingsReady) {
+      const loaded = await refreshInventorySettings();
+      if (!loaded) {
+        alert(t("integrity_settings_online"));
+        return null;
+      }
+      effectiveSettings = loaded;
+    }
+    const blocked = await offlineDb.pendingEvents.where("store_id").equals(storeId)
+      .filter(event => isStockEvent(event) &&
+        (event.inventory_reconciliation_pending || ["inventory_conflict", "conflict"].includes(event.status))).count();
+    if (blocked) {
+      alert(t("integrity_sync_review"));
+      return null;
+    }
+    if (counts !== undefined) return counts;
+    if (!(mode === "sale" ? effectiveSettings.block_negative_stock : effectiveSettings.verify_intakes)) return [];
+    try {
+      if (navigator.onLine) await loadProducts();
+      const catalog = await getCachedProducts(storeId);
+      const rows = buildVerificationItems(catalog, currentTicket.items, mode);
+      if (!rows.length) return [];
+      setVerification({ mode, items: rows, ticketId: currentTicket.id, key: crypto.randomUUID() });
+      return null;
+    } catch {
+      alert(t("integrity_catalog_missing"));
+      return null;
+    }
+  };
+
+  const offerInventoryConflict = (error, mode) => {
+    if (error?.code === "LOCAL_STOCK_CHANGED") {
+      setVerification(null);
+      alert(t("stock_changed_recount"));
+      return true;
+    }
+    const conflict = inventoryConflict(error);
+    if (!conflict) return false;
+    if (navigator.onLine) void loadProducts();
+    setVerification({
+      mode, items: conflict.items, ticketId: currentTicket.id,
+      key: crypto.randomUUID(), conflict: true
+    });
+    return true;
+  };
+
+  const finalizeSale = async (confirmedCounts) => {
+    if (ticketFinalizing.current) return;
     if (
       !currentTicket ||
       currentTicket.items.length === 0
     ) {
       return;
     }
+
+    ticketFinalizing.current = true;
+    setFinalizingSale(true);
+    try {
+    const stockCounts = await checkTicketInventory("sale", confirmedCounts);
+    if (stockCounts === null) return;
 
     const subtotal =
       currentTicket.items.reduce(
@@ -1869,12 +1939,12 @@ function App() {
       crypto.randomUUID();
 
     const clientCreatedAt =
-      currentTicket.client_created_at ||
-      new Date().toISOString();
+      currentTicket.client_created_at || new Date().toISOString();
 
     const salePayload = {
       store_id: storeId,
       items,
+      stock_counts: stockCounts,
       client_id: clientId,
       is_credit: isCredit,
       due_date:
@@ -1965,12 +2035,31 @@ function App() {
     let saleSavedLocally = false;
 
     try {
-      const saveResult =
-        await savePendingEvent(
-          pendingEvent
-        );
+      // Online: validate and commit on the server before decrementing local
+      // inventory. An explicit rejection must leave the ticket untouched.
+      let responseData = null;
+      if (navigator.onLine && !(await hasEarlierStockEvents(pendingEvent))) {
+        try {
+          responseData = await submitPendingEvent(pendingEvent);
+        } catch (error) {
+          if (error.response?.status >= 400 && error.response?.status < 500) throw error;
+          // Uncertain transport outcome: retain the same idempotency key.
+        }
+      }
+      const saveResult = responseData ? {created: false} :
+        await offlineDb.transaction("rw", [offlineDb.pendingEvents, offlineDb.products], async () => {
+          if (settings.block_negative_stock || stockCounts.length) {
+            assertLocalCounts(await getCachedProducts(storeId), currentTicket.items,
+              stockCounts, "sale", settings.block_negative_stock);
+          }
+          const result = await savePendingEvent(pendingEvent);
+          if (result.created) {
+            await applyLocalSaleToCatalog(storeId, currentTicket.items, stockCounts, clientCreatedAt);
+          }
+          return result;
+        });
 
-      saleSavedLocally = true;
+      saleSavedLocally = !responseData;
       markTrialOnboardingStep("sale");
 
       /*
@@ -1981,40 +2070,17 @@ function App() {
        * saveResult.created is false and stock must not
        * be reduced locally a second time.
        */
-      if (saveResult.created) {
-        await applyLocalSaleToCatalog(
-          storeId,
-          currentTicket.items
-        );
-
-        const stockMovements = getSaleStockMovements(
-          currentTicket.items
-        );
-        setProducts(previousProducts =>
-          previousProducts.map(product => {
-            const soldItem = stockMovements.find(
-              item =>
-                Number(item.product_id) ===
-                Number(product.product_id)
-            );
-
-            if (
-              !soldItem ||
-              product.tracks_stock !== 1
-            ) {
-              return product;
-            }
-
-            return {
-              ...product,
-              stock:
-                Number(product.stock || 0) -
-                Number(
-                  soldItem.quantity || 0
-                )
-            };
-          })
-        );
+      if (responseData?.status === "accepted") {
+        // Keep the cache usable even if the subsequent catalog refresh fails.
+        try {
+          await applyLocalSaleToCatalog(storeId, currentTicket.items, stockCounts, clientCreatedAt);
+        } catch (cacheError) {
+          console.warn("Accepted sale cache update failed:", cacheError);
+        }
+      }
+      if (saveResult.created || responseData) {
+        try { setProducts(await getCachedProducts(storeId)); }
+        catch (cacheError) { console.warn("Catalog read failed:", cacheError); }
 
         if (isCredit && clientId !== null) {
           setSaleClients(previousClients => {
@@ -2062,27 +2128,11 @@ function App() {
         }
       }
 
-      const responseData =
-        await submitPendingEvent(
-          pendingEvent
-        );
-
-      if (
-        responseData.status !==
-          "accepted" &&
-        responseData.status !==
-          "already_processed"
-      ) {
-        throw new Error(
-          `Unexpected sale status: ${responseData.status}`
-        );
-      }
-
       setCompletedReceipt({
         ...receiptSnapshot,
         ticketId:
-          responseData.ticket_id ?? null,
-        syncStatus: "synced"
+          responseData?.ticket_id ?? null,
+        syncStatus: responseData ? "synced" : "pending"
       });
 
       setTickets(previous =>
@@ -2095,9 +2145,18 @@ function App() {
       setActiveTicket(null);
       setDiscountValue(0);
       setDiscountType("percent");
+      setVerification(null);
 
-      await loadProducts();
-      await loadPriorityLowStock();
+      if (responseData) {
+        try {
+          await loadProducts();
+          await loadPriorityLowStock();
+        } catch (refreshError) {
+          console.warn("Accepted sale refresh failed:", refreshError);
+        }
+      } else {
+        alert(t("sale_saved_pending"));
+      }
 
     } catch (error) {
       console.error(
@@ -2111,6 +2170,17 @@ function App() {
       const serverRejectedSale =
         serverStatus >= 400 &&
         serverStatus < 500;
+
+      if ((serverRejectedSale || error?.code === "LOCAL_STOCK_CHANGED") && !saleSavedLocally) {
+        // The transaction was rejected, not queued. A corrected ticket may
+        // be submitted with the same ID; cancelling makes no stock change.
+        if (serverRejectedSale) {
+          setTickets(previous => previous.map(ticket => ticket.id === activeTicket
+            ? {...ticket, client_created_at: null} : ticket));
+        }
+        if (!offerInventoryConflict(error, "sale")) alert(t("sale_save_failed"));
+        return;
+      }
 
       if (
         saleSavedLocally &&
@@ -2138,6 +2208,13 @@ function App() {
         );
       }
     }
+    } catch (error) {
+      console.error("SALE PREPARATION ERROR:", error);
+      alert(t("sale_save_failed"));
+    } finally {
+      ticketFinalizing.current = false;
+      setFinalizingSale(false);
+    }
   };
 
   
@@ -2145,8 +2222,8 @@ function App() {
   // FINALIZE INTAKE
   // -------------------------------------------------
 
-const finalizeIntake = async () => {
-  if (finalizingIntake) {
+const finalizeIntake = async (confirmedCounts) => {
+  if (ticketFinalizing.current) {
     return;
   }
 
@@ -2189,6 +2266,12 @@ const finalizeIntake = async () => {
     return;
   }
 
+  ticketFinalizing.current = true;
+  setFinalizingIntake(true);
+  try {
+  const stockCounts = await checkTicketInventory("intake", confirmedCounts);
+  if (stockCounts === null) return;
+
   /*
    * Reuse an event ID already attached to this ticket.
    * Only create one when the ticket has never been
@@ -2201,9 +2284,7 @@ const finalizeIntake = async () => {
   const deviceId =
     getOrCreateDeviceId();
 
-  const clientCreatedAt =
-    currentTicket.client_created_at ||
-    new Date().toISOString();
+  const clientCreatedAt = currentTicket.client_created_at || new Date().toISOString();
 
   /*
    * Persist the identity on the visible ticket before
@@ -2225,6 +2306,7 @@ const finalizeIntake = async () => {
   const payload = {
     store_id: storeId,
     items,
+    stock_counts: stockCounts,
     paid: intakePaid,
     supplier_id:
       currentTicket.supplier_id ?? null,
@@ -2242,19 +2324,33 @@ const finalizeIntake = async () => {
     payload
   };
 
-  setFinalizingIntake(true);
-
   try {
-    const saveResult =
-      await savePendingEvent(
-        pendingEvent
-      );
-
-    if (saveResult.created) {
-      await applyLocalIntakeToCatalog(
-        storeId,
-        items
-      );
+    let synchronized = false;
+    let responseData = null;
+    if (navigator.onLine && !(await hasEarlierStockEvents(pendingEvent))) {
+      try {
+        responseData = await submitPendingEvent(pendingEvent);
+        synchronized = true;
+      } catch (error) {
+        if (error.response?.status >= 400 && error.response?.status < 500) throw error;
+      }
+    }
+    if (synchronized) {
+      if (responseData?.status === "accepted") {
+        try { await applyLocalIntakeToCatalog(storeId, items, stockCounts, clientCreatedAt); }
+        catch (cacheError) { console.warn("Accepted intake cache update failed:", cacheError); }
+      }
+    } else {
+      await offlineDb.transaction("rw", [offlineDb.pendingEvents, offlineDb.products], async () => {
+        if (settings.verify_intakes || stockCounts.length) {
+          assertLocalCounts(await getCachedProducts(storeId), items,
+            stockCounts, "intake", settings.verify_intakes);
+        }
+        const result = await savePendingEvent(pendingEvent);
+        if (result.created) await applyLocalIntakeToCatalog(storeId, items, stockCounts, clientCreatedAt);
+      });
+      try { setProducts(await getCachedProducts(storeId)); }
+      catch (cacheError) { console.warn("Catalog read failed:", cacheError); }
     }
 
     /*
@@ -2277,27 +2373,13 @@ const finalizeIntake = async () => {
     );
 
     setIntakePaid(false);
-
-    let synchronized = false;
-
-    if (navigator.onLine) {
-      try {
-        await submitPendingEvent(
-          pendingEvent
-        );
-
-        synchronized = true;
-      } catch (syncError) {
-        console.warn(
-          "INTAKE SAVED PENDING SYNC:",
-          syncError
-        );
-      }
-    }
+    setVerification(null);
 
     try {
-      await loadProducts();
-      await loadPriorityLowStock();
+      if (synchronized) {
+        await loadProducts();
+        await loadPriorityLowStock();
+      }
     } catch (refreshError) {
       console.warn(
         "INTAKE PRODUCT REFRESH ERROR:",
@@ -2316,8 +2398,17 @@ const finalizeIntake = async () => {
       error
     );
 
+    if (error.response?.status >= 400 && error.response?.status < 500) {
+      setTickets(previous => previous.map(ticket => ticket.id === ticketId
+        ? {...ticket, client_created_at: null} : ticket));
+    }
+    if (!offerInventoryConflict(error, "intake")) alert(t("intake_failed"));
+  }
+  } catch (error) {
+    console.error("INTAKE PREPARATION ERROR:", error);
     alert(t("intake_failed"));
   } finally {
+    ticketFinalizing.current = false;
     setFinalizingIntake(false);
   }
 };
@@ -2395,7 +2486,8 @@ const finalizeIntake = async () => {
       ? ["organization"]
       : []),
     "diagnostics",
-    "cash"
+    "cash",
+    "integrity_settings"
   ];
 
   const navigationLabel = navView =>
@@ -2542,9 +2634,7 @@ const finalizeIntake = async () => {
               `${t("store")} ${storeId}`}
           </div>
 
-          <SyncStatus
-            storeId={storeId}
-          />
+          <SyncStatus storeId={storeId} onSyncComplete={loadProducts}/>
         </div>
 
         <div
@@ -2620,7 +2710,7 @@ const finalizeIntake = async () => {
         </div>
 
         <HelpModeToggle compact />
-        <SyncStatus storeId={storeId} compact />
+        <SyncStatus storeId={storeId} compact onSyncComplete={loadProducts}/>
       </div>
 
       {mobileNavigationOpen && (
@@ -2641,7 +2731,7 @@ const finalizeIntake = async () => {
             <div className="mobile-drawer-store">
               {user.store_name || `${t("store")} ${storeId}`}
             </div>
-            <SyncStatus storeId={storeId} />
+            <SyncStatus storeId={storeId} onSyncComplete={loadProducts}/>
             <button
               type="button"
               className="mobile-drawer-close"
@@ -2829,8 +2919,9 @@ const finalizeIntake = async () => {
             editComboItem={editComboItem}
             cancelTicket={cancelTicket}
             renameTicket={renameTicket}
-            finalizeSale={finalizeSale}
-            finalizeIntake={finalizeIntake}
+            finalizeSale={() => finalizeSale()}
+            finalizeIntake={() => finalizeIntake()}
+            finalizingSale={finalizingSale}
             intakePaid={intakePaid}
             setIntakePaid={setIntakePaid}
             intakeSuppliers={intakeSuppliers}
@@ -2971,6 +3062,25 @@ const finalizeIntake = async () => {
         />
       )}
 
+      {view === "integrity_settings" && (
+        <InventorySettings settings={settings} onChange={updateInventorySettings}
+          saving={settingsSaving} ready={settingsReady}/>
+      )}
+
+      {verification && verification.ticketId === currentTicket?.id && (
+        <StockVerificationModal key={verification.key} mode={verification.mode}
+          items={verification.items} conflict={verification.conflict}
+          busy={finalizingSale || finalizingIntake}
+          onCancel={() => setVerification(null)}
+          onConfirm={counts => verification.mode === "sale"
+            ? finalizeSale(counts) : finalizeIntake(counts)}/>
+      )}
+      {(finalizingSale || finalizingIntake) && !verification && (
+        <div className="integrity-overlay" role="status" aria-live="polite">
+          <section className="integrity-modal">{t("loading")}</section>
+        </div>
+      )}
+
       {/* SUPPLIERS */}
       {view === "suppliers" && (
         <SupplierManagement />
@@ -3011,7 +3121,7 @@ const finalizeIntake = async () => {
       {view === "cash" && (
         <CashPanel
           storeId={storeId}
-          products={products}
+          products={catalog}
           onboardingActive={
             trialOnboardingActiveStep ===
             "cash"

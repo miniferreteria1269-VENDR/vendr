@@ -33,6 +33,7 @@ function TicketPanel({
   editComboItem,
   finalizeSale,
   finalizeIntake,
+  finalizingSale,
   finalizingIntake,
   cancelTicket,
   renameTicket,
@@ -139,6 +140,7 @@ function TicketPanel({
     finalizingIntake;
 
   const requestSaleFinalization = () => {
+    if (finalizingSale) return;
     if (
       changeCalculatorEnabled &&
       !saleIsCredit &&
@@ -936,6 +938,7 @@ function TicketPanel({
                     onClick={
                       requestSaleFinalization
                     }
+                    disabled={finalizingSale}
                     style={
                       btnPrimary
                     }

@@ -127,7 +127,8 @@ function NegativeStockSalePrompt({
           await applyLocalStockCountToCatalog(
             storeId,
             item.product_id,
-            countedTotal
+            countedTotal,
+            clientCreatedAt
           );
         }
 
@@ -157,6 +158,9 @@ function NegativeStockSalePrompt({
                 item.product_id,
                 serverStock
               );
+              await offlineDb.products.update([storeId, item.product_id], {
+                last_stock_verified_at: detail.last_stock_verified_at ?? null
+              });
 
               unresolved.push({
                 ...item,

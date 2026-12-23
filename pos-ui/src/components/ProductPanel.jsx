@@ -22,10 +22,11 @@ function ProductPanel({
   addItem,
   storeId
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
 
-  const [quickItems, setQuickItems] =
-    useState([]);
+  const [quickItemsState, setQuickItemsState] = useState({storeId: null, items: []});
+  const quickItems = quickItemsState.storeId === storeId ? quickItemsState.items : [];
+  const setQuickItems = items => setQuickItemsState({storeId, items});
 
   // ---------------------------------------------
   // LOAD QUICK ITEMS
@@ -50,13 +51,17 @@ function ProductPanel({
       setQuickItems(
         response.data.products || []
       );
+      localStorage.setItem(`vendr_quick_items_${storeId}`,
+        JSON.stringify(response.data.products || []));
     } catch (error) {
       console.error(
         "Failed to fetch quick items:",
         error
       );
 
-      setQuickItems([]);
+      try {
+        setQuickItems(JSON.parse(localStorage.getItem(`vendr_quick_items_${storeId}`)) || []);
+      } catch { setQuickItems([]); }
     }
   };
 
@@ -69,7 +74,8 @@ function ProductPanel({
   // ---------------------------------------------
   const displayProducts =
     searchTerm.trim() === ""
-      ? quickItems
+      ? quickItems.map(item => products.find(p => Number(p.product_id) === Number(item.product_id)))
+          .filter(Boolean)
       : products;
 
   return (
@@ -307,6 +313,16 @@ function ProductPanel({
                     </span>
                   )}
                 </div>
+                {(product.tracks_stock === 1 || product.tracks_stock === true) && (
+                  <div className="stock-verification-tag"
+                       title={product.last_stock_verified_at
+                         ? new Date(product.last_stock_verified_at).toLocaleString(lang)
+                         : t("integrity_never_verified")}>
+                    {product.last_stock_verified_at
+                      ? `${t("integrity_last_verified")}: ${new Date(product.last_stock_verified_at).toLocaleString(lang, {month:"numeric", day:"numeric", hour:"numeric", minute:"2-digit"})}`
+                      : t("integrity_never_verified")}
+                  </div>
+                )}
               </div>
 
               {/* RIGHT SIDE */}

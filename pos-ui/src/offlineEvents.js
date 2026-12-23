@@ -1,13 +1,25 @@
 import Dexie from "dexie";
 
-import apiClient from "./apiClient";
-import { offlineDb } from "./offlineDb";
+import apiClient from "./apiClient.js";
+import { offlineDb } from "./offlineDb.js";
+import { isStockEvent } from "./inventoryIntegrity.js";
 import {
   cacheAcceptedPendingSale
-} from "./offlineSalesLedger";
+} from "./offlineSalesLedger.js";
 
 export const PENDING_EVENT_SYNCED_EVENT =
   "vendr:pending-event-synced";
+
+// A newly finalized ticket must not bypass older offline stock movements.
+export const hasEarlierStockEvents = async event => {
+  const events = await offlineDb.pendingEvents.where("store_id")
+    .equals(event.store_id).sortBy("created_at");
+  return events.some(other => other.client_event_id !== event.client_event_id &&
+    isStockEvent(other) &&
+    (other.created_at < event.client_created_at ||
+      (other.created_at === event.client_created_at &&
+       other.client_event_id < event.client_event_id)));
+};
 
 /**
  * Stores an event locally exactly once.
@@ -181,8 +193,19 @@ const submitTransferDispatchEvent =
 /**
  * Routes a local event to the correct backend endpoint.
  */
-export const submitPendingEvent =
+const inFlight = new Map();
+export const submitPendingEvent = event => {
+  if (inFlight.has(event.client_event_id)) return inFlight.get(event.client_event_id);
+  const request = submitPendingEventOnce(event).finally(() => inFlight.delete(event.client_event_id));
+  inFlight.set(event.client_event_id, request);
+  return request;
+};
+
+const submitPendingEventOnce =
   async event => {
+    if (isStockEvent(event) && await hasEarlierStockEvents(event)) {
+      throw new Error("Earlier inventory transactions must synchronize first");
+    }
     let responseData;
 
     switch (event.event_type) {

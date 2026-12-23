@@ -1,5 +1,6 @@
-import { offlineDb } from "./offlineDb";
-import { getSaleStockMovements } from "./comboSales";
+import { offlineDb } from "./offlineDb.js";
+import { getSaleStockMovements } from "./comboSales.js";
+import { applyVerifiedCount, isStockEvent } from "./inventoryIntegrity.js";
 
 const isTruthyFlag = value =>
   value === 1 ||
@@ -26,8 +27,13 @@ export const cacheProducts = async (
 
   await offlineDb.transaction(
     "rw",
-    offlineDb.products,
+    [offlineDb.products, offlineDb.pendingEvents],
     async () => {
+      // A server projection cannot include unsynchronized local mutations.
+      // Keep the optimistic catalog until the stock queue has drained.
+      const pendingStock = await offlineDb.pendingEvents.where("store_id")
+        .equals(storeId).filter(isStockEvent).count();
+      if (pendingStock) return;
       await offlineDb.products
         .where("store_id")
         .equals(storeId)
@@ -74,13 +80,17 @@ export const searchCachedProducts = async (
   return products.filter(product =>
     String(product.name || "")
       .toLowerCase()
-      .includes(normalizedTerm)
+      .includes(normalizedTerm) ||
+    String(product.location_code || "").toLowerCase().includes(normalizedTerm) ||
+    String(product.product_id).includes(normalizedTerm)
   );
 };
 
 export const applyLocalSaleToCatalog = async (
   storeId,
-  items
+  items,
+  counts = [],
+  timestamp = new Date().toISOString()
 ) => {
   if (!storeId || !Array.isArray(items)) {
     return;
@@ -90,7 +100,7 @@ export const applyLocalSaleToCatalog = async (
     "rw",
     offlineDb.products,
     async () => {
-      for (const item of getSaleStockMovements(items)) {
+      for (const item of getSaleStockMovements(items, true)) {
         const key = [
           storeId,
           item.product_id
@@ -99,20 +109,14 @@ export const applyLocalSaleToCatalog = async (
         const product =
           await offlineDb.products.get(key);
 
-        if (
-          !product ||
-          !isTruthyFlag(product.tracks_stock)
-        ) {
-          continue;
-        }
+        if (!product) throw new Error("Sale product is missing from the local catalog");
+        if (!isTruthyFlag(product.tracks_stock)) continue;
 
         await offlineDb.products.update(
           key,
-          {
-            stock:
-              Number(product.stock || 0) -
-              Number(item.quantity || 0)
-          }
+          applyVerifiedCount(product, Number(item.quantity),
+            counts.find(count => Number(count.product_id) === Number(item.product_id)),
+            "sale", timestamp)
         );
       }
     }
@@ -162,7 +166,9 @@ export const applyLocalReturnToCatalog = async (
 
 export const applyLocalIntakeToCatalog = async (
   storeId,
-  items
+  items,
+  counts = [],
+  timestamp = new Date().toISOString()
 ) => {
   if (!storeId || !Array.isArray(items)) {
     return;
@@ -181,20 +187,19 @@ export const applyLocalIntakeToCatalog = async (
         const product =
           await offlineDb.products.get(key);
 
-        if (!product) {
-          continue;
-        }
+        if (!product) throw new Error("Intake product is missing from the local catalog");
 
         const updates = {
           cost: Number(item.cost || 0),
           price: Number(item.price || 0)
         };
 
-        if (isTruthyFlag(product.tracks_stock)) {
-          updates.stock =
-            Number(product.stock || 0) +
-            Number(item.quantity || 0);
-        }
+        Object.assign(updates, applyVerifiedCount(product,
+          Number(item.quantity || 0),
+          counts.find(count => Number(count.product_id) === Number(item.product_id)),
+          "intake", timestamp), {
+          cost: Number(item.cost || 0), price: Number(item.price || 0)
+        });
 
         await offlineDb.products.update(
           key,
@@ -265,7 +270,8 @@ export const applyLocalStockCountToCatalog =
   async (
     storeId,
     productId,
-    countedTotal
+    countedTotal,
+    verifiedAt = null
   ) => {
     const numericCountedTotal =
       Number(countedTotal);
@@ -301,7 +307,8 @@ export const applyLocalStockCountToCatalog =
         await offlineDb.products.update(
           key,
           {
-            stock: numericCountedTotal
+            stock: numericCountedTotal,
+            ...(verifiedAt ? {last_stock_verified_at: verifiedAt} : {})
           }
         );
       }

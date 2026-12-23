@@ -1,8 +1,9 @@
-import { offlineDb } from "./offlineDb";
+import { offlineDb } from "./offlineDb.js";
+import { inventoryConflict, isStockEvent } from "./inventoryIntegrity.js";
 
 import {
   submitPendingEvent
-} from "./offlineEvents";
+} from "./offlineEvents.js";
 
 let syncInProgress = false;
 
@@ -48,7 +49,7 @@ const isConnectionError = error => {
   );
 };
 
-export const syncPendingEvents = async () => {
+export const syncPendingEvents = async storeId => {
   if (syncInProgress) {
     return {
       attempted: 0,
@@ -83,18 +84,25 @@ export const syncPendingEvents = async () => {
   };
 
   try {
-    const pendingEvents =
-      await offlineDb.pendingEvents
-        .where("status")
-        .equals("pending")
-        .sortBy("created_at");
+    if (!storeId) return results;
+    const pendingEvents = await offlineDb.pendingEvents
+      .where("store_id").equals(storeId).sortBy("created_at");
 
+    let stockBlocked = false;
     for (const event of pendingEvents) {
       if (!navigator.onLine) {
         results.offline = true;
         break;
       }
 
+      if (event.status !== "pending") {
+        if (isStockEvent(event)) stockBlocked = true;
+        continue;
+      }
+      if (stockBlocked && isStockEvent(event)) {
+        results.failed += 1;
+        continue;
+      }
       results.attempted += 1;
 
       try {
@@ -110,6 +118,8 @@ export const syncPendingEvents = async () => {
 
         const stockConflict =
           getStockConflict(error);
+        const ticketConflict = inventoryConflict(error);
+        if (isStockEvent(event)) stockBlocked = true;
 
         const errorMessage =
           getSyncErrorMessage(error);
@@ -125,9 +135,10 @@ export const syncPendingEvents = async () => {
         await offlineDb.pendingEvents.update(
           event.client_event_id,
           {
-            status: stockConflict
+            status: ticketConflict ? "inventory_conflict" : stockConflict
               ? "conflict"
               : "pending",
+            inventory_conflict: ticketConflict,
             retry_count:
               Number(
                 event.retry_count || 0
@@ -155,7 +166,8 @@ export const syncPendingEvents = async () => {
             {
               stock: Number(
                 stockConflict.current_stock || 0
-              )
+              ),
+              last_stock_verified_at: stockConflict.last_stock_verified_at ?? null
             }
           );
         }

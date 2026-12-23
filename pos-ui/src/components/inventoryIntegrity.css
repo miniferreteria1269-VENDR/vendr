@@ -1,0 +1,64 @@
+.integrity-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 6000;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  box-sizing: border-box;
+  background: rgba(0,0,0,.72);
+}
+.integrity-modal {
+  width: min(100%, 660px);
+  max-height: calc(100dvh - 16px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  background: #1a1d24;
+  color: #e6edf3;
+  border: 1px solid #2f3542;
+  border-radius: 12px;
+  padding: 14px;
+}
+.integrity-modal h2, .integrity-settings h2 { margin: 0; font-size: 1.15rem; }
+.integrity-modal p { margin: 0; font-size: .85rem; color: #9da7b3; }
+.integrity-rows { overflow-y: auto; min-height: 0; display: grid; gap: 8px; }
+.integrity-row {
+  padding: 10px;
+  background: #222733;
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.integrity-figures, .integrity-count, .integrity-modal footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.integrity-figures { font-size: .85rem; color: #9da7b3; }
+.integrity-figures b { color: #e6edf3; }
+.integrity-count input { flex: 1 1 75px; min-width: 65px; max-width: 160px; box-sizing: border-box; }
+.integrity-count span { font-size: .85rem; }
+.integrity-modal footer { justify-content: flex-end; flex-shrink: 0; }
+.integrity-modal button:disabled { opacity: .5; cursor: default; }
+.integrity-settings {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.integrity-setting { display: flex; align-items: flex-start; gap: 12px; padding: 14px; margin: 10px 0; background: #1a1d24; border-radius: 8px; max-width: 720px; }
+.integrity-setting input { width: 20px; height: 20px; flex-shrink: 0; }
+.integrity-setting small { display: block; margin-top: 4px; color: #9da7b3; }
+.stock-verification-tag { font-size: .7rem; color: #9da7b3; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-height: 480px) {
+  .integrity-modal { padding: 8px; gap: 5px; }
+  .integrity-row { padding: 6px; gap: 4px; }
+  .integrity-modal p { font-size: .75rem; }
+  .integrity-modal h2 { font-size: 1rem; }
+}
