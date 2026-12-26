@@ -6,6 +6,8 @@ useState
 import { useLang } from "../LanguageContext";
 import apiClient from "../apiClient";
 import ReceiptModal from "./ReceiptModal";
+import { sortHistoryProducts } from "../salesHistoryProducts";
+import "./SalesHistoryPanel.css";
 import {
 cacheTicketDetails,
 getCachedReportRange,
@@ -81,6 +83,10 @@ const { t, lang } = useLang();
 
 const [sales, setSales] =
 useState([]);
+const [products, setProducts] = useState(null);
+const [listView, setListView] = useState("tickets");
+const [appliedRange, setAppliedRange] = useState(null);
+const [incompleteHistory, setIncompleteHistory] = useState(false);
 
 const today =
 getLocalDateValue();
@@ -152,12 +158,15 @@ return;
 
 setLoading(true);
 setLoadError("");
+setIncompleteHistory(false);
 
 try {
+  let syncFailed = false;
   if (navigator.onLine) {
     try {
       await syncSalesLedger(storeId);
     } catch (syncError) {
+      syncFailed = true;
       console.warn(
         "SALES LEDGER REFRESH ERROR:",
         syncError
@@ -178,11 +187,14 @@ try {
     localHistory.pending_ticket_count > 0
   ) {
     setSales(localHistory.sales);
+    setProducts(localHistory.products);
+    setAppliedRange([startDate, endDate]);
+    setIncompleteHistory(!localHistory.last_synced_at || syncFailed);
     setPendingTicketCount(
       localHistory.pending_ticket_count || 0
     );
     setCacheInfo(
-      !navigator.onLine
+      !navigator.onLine || syncFailed
         ? localHistory.last_synced_at
         : null
     );
@@ -212,6 +224,8 @@ try {
   }
 
   setSales(cached.data?.sales || []);
+  setProducts(null);
+  setAppliedRange([startDate, endDate]);
   setPendingTicketCount(0);
   setCacheInfo(cached.cached_at);
 } catch (error) {
@@ -221,6 +235,8 @@ try {
   );
 
   setSales([]);
+  setProducts(null);
+  setAppliedRange(null);
   setPendingTicketCount(0);
   setCacheInfo(null);
   setLoadError(
@@ -568,6 +584,7 @@ setReceiptPreview({
 
 return (
 <div
+className="sales-history-panel"
 style={{
 display: "flex",
 flexDirection: "column",
@@ -576,6 +593,7 @@ minHeight: 0
 }}
 >
 <div
+className="sales-history-card"
 style={{
 ...card,
 display: "flex",
@@ -584,16 +602,31 @@ flex: 1,
 minHeight: 0
 }}
 >
+<div className="sales-history-heading">
 <h2
 style={{
-marginBottom: 12
+margin: 0
 }}
 >
 {t("sales_history")}
 </h2>
+  <div className="sales-history-switch" role="group" aria-label={t("sales_history")}>
+    {["tickets", "products"].map(mode => (
+      <button
+        key={mode}
+        type="button"
+        aria-pressed={listView === mode}
+        onClick={() => setListView(mode)}
+      >
+        {t(mode === "tickets" ? "history_ticket_list" : "history_product_list")}
+      </button>
+    ))}
+  </div>
+</div>
 
     {/* FILTERS */}
     <div
+      className="sales-history-filters"
       style={{
         display: "flex",
         gap: 8,
@@ -665,6 +698,28 @@ marginBottom: 12
       </button>
     </div>
 
+    <div
+      className="sales-history-list"
+      style={{
+        flex: 1,
+        overflowY: "auto",
+        overflowX: "hidden",
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        gap: 8
+      }}
+    >
+    {appliedRange && (startDate !== appliedRange[0] || endDate !== appliedRange[1]) && (
+      <div className="sales-history-note" role="status">
+        {t("history_showing_range")} {appliedRange.join(" – ")}
+      </div>
+    )}
+    {incompleteHistory && (
+      <div className="sales-history-note" role="status">
+        {t("history_incomplete")}
+      </div>
+    )}
     {cacheInfo && (
       <div
         role="status"
@@ -715,22 +770,47 @@ marginBottom: 12
     )}
 
     {/* SALES LIST */}
-    <div
-      style={{
-        height:
-          "clamp(240px, calc(100dvh - 300px), 560px)",
-        overflowY: "auto",
-        overflowX: "hidden",
-        minHeight: 0,
-        display: "flex",
-        flexDirection: "column",
-        gap: 8
-      }}
-    >
-      {Array.isArray(sales) &&
+      {listView === "products" && !loadError && (
+        <>
+          {products !== null && (
+            <div className="sales-history-note">{t("history_product_list_note")}</div>
+          )}
+          {products === null && !loading && (
+            <div className="sales-history-note" role="status">
+              {t("history_product_list_unavailable")}
+            </div>
+          )}
+          {products?.length > 0 && (
+            <table className="sales-history-products">
+              <thead>
+                <tr>
+                  <th scope="col">{t("product_name")}</th>
+                  <th scope="col">{t("history_quantity_sold")}</th>
+                  <th scope="col">{t("total_revenue")}</th>
+                  <th scope="col">{t("history_total_profit")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortHistoryProducts(products, lang).map(product => (
+                  <tr key={product.product_id}>
+                    <th scope="row">{product.name}</th>
+                    <td>{new Intl.NumberFormat(lang === "es" ? "es-SV" : "en-US", { maximumFractionDigits: 6 }).format(product.units)}</td>
+                    <td className="history-revenue">${product.revenue.toFixed(2)}</td>
+                    <td>${product.profit.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {!loading && products?.length === 0 && (
+            <div className="sales-history-note">{t("no_data")}</div>
+          )}
+        </>
+      )}
+      {listView === "tickets" && Array.isArray(sales) &&
         sales.map(sale => (
           <div
-            key={sale.ticket_id}
+            key={sale.local_ticket_key ?? sale.ticket_id}
             style={{
               background:
                 COLORS.panelAlt,
@@ -816,7 +896,7 @@ marginBottom: 12
           </div>
         ))}
 
-      {!loading &&
+      {listView === "tickets" && !loading &&
         sales.length === 0 && (
           <div
             style={{

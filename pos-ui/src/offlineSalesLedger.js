@@ -1,5 +1,6 @@
 import apiClient from "./apiClient.js";
 import { offlineDb } from "./offlineDb.js";
+import { summarizeHistoryProducts } from "./salesHistoryProducts.js";
 
 const BUSINESS_TIME_ZONE =
   "America/El_Salvador";
@@ -379,11 +380,17 @@ const pendingEventsForStore = async storeId => {
 };
 
 const allLedgerEvents = async storeId => {
-  const stored = await offlineDb.salesLedgerEvents
-    .where("store_id")
-    .equals(Number(storeId))
-    .toArray();
-  const pending = await pendingEventsForStore(storeId);
+  // Use a consistent snapshot while the sync worker promotes queued sales.
+  const [stored, pending] = await offlineDb.transaction(
+    "r",
+    offlineDb.salesLedgerEvents,
+    offlineDb.pendingEvents,
+    offlineDb.products,
+    async () => [
+      await offlineDb.salesLedgerEvents.where("store_id").equals(Number(storeId)).toArray(),
+      await pendingEventsForStore(storeId)
+    ]
+  );
   const syncedTicketIds = new Set(
     stored
       .filter(row => row.status === "synced")
@@ -402,6 +409,10 @@ const allLedgerEvents = async storeId => {
       )
       .filter(Boolean)
   );
+  const acceptedSaleIds = new Set(
+    stored.filter(row => row.event_type === "sale" && row.status === "accepted-local")
+      .map(row => row.ticket_client_event_id).filter(Boolean)
+  );
 
   return [...stored, ...pending].filter(row => {
     if (row.status === "synced") {
@@ -411,7 +422,7 @@ const allLedgerEvents = async storeId => {
     if (row.event_type === "sale") {
       return !syncedTicketIds.has(
         row.ticket_client_event_id
-      );
+      ) && !(row.status === "pending" && acceptedSaleIds.has(row.ticket_client_event_id));
     }
 
     return !syncedReturnIds.has(
@@ -592,6 +603,7 @@ export const buildLocalSalesHistory = async ({
 
   return {
     sales,
+    products: summarizeHistoryProducts(events),
     pending_ticket_count:
       sales.filter(sale => sale.is_pending).length,
     last_synced_at: syncState?.updated_at || null

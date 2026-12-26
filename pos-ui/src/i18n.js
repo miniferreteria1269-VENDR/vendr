@@ -649,6 +649,14 @@ organization_report_load_failed:
 
     // SALES FLOW
     sales_history: "Sales History",
+    history_ticket_list: "Ticket list",
+    history_product_list: "Product list",
+    history_quantity_sold: "Qty sold",
+    history_total_profit: "Total profit",
+    history_product_list_note: "Sales before returns (same as Ticket List).",
+    history_product_list_unavailable: "Product-level history is not in the saved ticket summary. Connect to synchronize sales.",
+    history_showing_range: "Showing applied dates:",
+    history_incomplete: "Local history may be incomplete until sales synchronization finishes.",
     intake_history: "Intake History",
     sale: "Sale",
     intake: "Intake",
@@ -1865,6 +1873,14 @@ organization_report_load_failed:
 
     // SALES FLOW
     sales_history: "Historial de ventas",
+    history_ticket_list: "Lista de tickets",
+    history_product_list: "Lista de productos",
+    history_quantity_sold: "Cant. vendida",
+    history_total_profit: "Ganancia total",
+    history_product_list_note: "Ventas antes de devoluciones (igual que la lista de tickets).",
+    history_product_list_unavailable: "El resumen de tickets guardado no contiene el detalle por producto. Conéctese para sincronizar las ventas.",
+    history_showing_range: "Mostrando fechas aplicadas:",
+    history_incomplete: "El historial local puede estar incompleto hasta que termine la sincronización de ventas.",
     intake_history: "Historial de ingresos",
     sale: "Venta",
     intake: "Ingreso",
