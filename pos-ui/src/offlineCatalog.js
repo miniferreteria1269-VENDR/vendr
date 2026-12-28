@@ -1,4 +1,5 @@
 import { offlineDb } from "./offlineDb.js";
+import { liveQuery } from "dexie";
 import { getSaleStockMovements } from "./comboSales.js";
 import { applyVerifiedCount, isStockEvent } from "./inventoryIntegrity.js";
 
@@ -60,6 +61,10 @@ export const getCachedProducts = async storeId => {
     )
     .sortBy("name");
 };
+
+// Keep POS and other consumers on the same committed, store-scoped catalog.
+export const observeCachedProducts = storeId =>
+  liveQuery(() => getCachedProducts(storeId));
 
 export const searchCachedProducts = async (
   storeId,

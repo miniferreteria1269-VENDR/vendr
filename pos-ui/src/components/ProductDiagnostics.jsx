@@ -20,7 +20,7 @@ const FILTERS = [
   { key: "lst_unreviewed", labelKey: "lst_review_filter" },
 ];
 
-function ProductDiagnostics({ storeId }) {
+function ProductDiagnostics({ storeId, onProductsChanged }) {
   const { t } = useLang();
 
   const [products, setProducts] = useState([]);
@@ -327,7 +327,7 @@ function ProductDiagnostics({ storeId }) {
       showSuccess();
 
       // Refresh while preserving the current filter and search.
-      await loadDiagnostics();
+      await Promise.all([loadDiagnostics(), onProductsChanged?.()]);
     } catch (err) {
       console.error("Could not correct product price:", err);
 
@@ -383,7 +383,7 @@ function ProductDiagnostics({ storeId }) {
       showSuccess();
 
       // Refresh while preserving the current filter and search.
-      await loadDiagnostics();
+      await Promise.all([loadDiagnostics(), onProductsChanged?.()]);
     } catch (err) {
       console.error("Could not correct negative stock:", err);
 
@@ -430,7 +430,7 @@ function ProductDiagnostics({ storeId }) {
       showSuccess();
 
       // Refresh while preserving the current filter and search.
-      await loadDiagnostics();
+      await Promise.all([loadDiagnostics(), onProductsChanged?.()]);
     } catch (err) {
       console.error("Could not review low stock threshold:", err);
 
