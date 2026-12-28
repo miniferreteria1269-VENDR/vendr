@@ -48,6 +48,7 @@ import {
 import {
   cacheProducts,
   getCachedProducts,
+  observeCachedProducts,
   applyLocalSaleToCatalog,
   applyLocalIntakeToCatalog
 } from "./offlineCatalog";
@@ -237,7 +238,8 @@ function App() {
     return saved ? Number(saved) : null;
   });
 
-  const [catalog, setProducts] = useState([]);
+  const [catalogState, setCatalogState] = useState({ storeId: null, products: [] });
+  const catalog = catalogState.storeId === user?.store_id ? catalogState.products : [];
   const [productCombos, setProductCombos] = useState([]);
   const [pendingComboProduct, setPendingComboProduct] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -1098,7 +1100,7 @@ function App() {
   );
 
   setUser(null);
-  setProducts([]);
+  setCatalogState({ storeId: null, products: [] });
   setVerification(null);
   setTickets([]);
   setActiveTicket(null);
@@ -1195,28 +1197,29 @@ function App() {
         storeId,
         sorted
       );
-      if (activeStoreRef.current === storeId) setProducts(await getCachedProducts(storeId));
     } catch (error) {
       console.error(
         "PRODUCT LOAD ERROR:",
         error
       );
-
-      try {
-        const cached =
-          await getCachedProducts(
-            storeId
-          );
-
-        if (activeStoreRef.current === storeId) setProducts(cached);
-      } catch (cacheError) {
-        console.error(
-          "CACHED PRODUCT LOAD ERROR:",
-          cacheError
-        );
-      }
+      // The live catalog continues to serve cached products offline.
     }
   };
+
+  useEffect(() => {
+    if (!storeId) return;
+
+    const subscription = observeCachedProducts(storeId).subscribe({
+      next: cachedProducts => {
+        if (activeStoreRef.current === storeId) {
+          setCatalogState({ storeId, products: cachedProducts });
+        }
+      },
+      error: error => console.error("CACHED PRODUCT LOAD ERROR:", error)
+    });
+
+    return () => subscription.unsubscribe();
+  }, [storeId]);
 
   const loadProductCombos = async () => {
     if (!storeId) return;
@@ -2079,9 +2082,6 @@ function App() {
         }
       }
       if (saveResult.created || responseData) {
-        try { setProducts(await getCachedProducts(storeId)); }
-        catch (cacheError) { console.warn("Catalog read failed:", cacheError); }
-
         if (isCredit && clientId !== null) {
           setSaleClients(previousClients => {
             const now = new Date();
@@ -2349,8 +2349,6 @@ const finalizeIntake = async (confirmedCounts) => {
         const result = await savePendingEvent(pendingEvent);
         if (result.created) await applyLocalIntakeToCatalog(storeId, items, stockCounts, clientCreatedAt);
       });
-      try { setProducts(await getCachedProducts(storeId)); }
-      catch (cacheError) { console.warn("Catalog read failed:", cacheError); }
     }
 
     /*
@@ -3174,22 +3172,6 @@ const finalizeIntake = async (confirmedCounts) => {
               completed
                 .filter(item => Number(item.new_stock) >= 0)
                 .map(item => Number(item.product_id))
-            );
-
-            setProducts(current =>
-              current.map(product => {
-                const adjustment = completed.find(
-                  item => Number(item.product_id) ===
-                    Number(product.product_id)
-                );
-
-                return adjustment
-                  ? {
-                      ...product,
-                      stock: adjustment.new_stock
-                    }
-                  : product;
-              })
             );
 
             setNegativeStockSaleQueue(current =>

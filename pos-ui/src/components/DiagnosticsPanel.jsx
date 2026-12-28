@@ -27,7 +27,7 @@ function DiagnosticsPanel({ storeId, onProductsChanged }) {
       </div>
 
       {section === "issues" ? (
-        <ProductDiagnostics storeId={storeId} />
+        <ProductDiagnostics storeId={storeId} onProductsChanged={onProductsChanged} />
       ) : (
         <MasterReview
           storeId={storeId}
